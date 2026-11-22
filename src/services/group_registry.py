@@ -43,6 +43,22 @@ def get_group_id() -> int:
     return _effective if _effective is not None else settings.group_id
 
 
+async def verify_current_member(bot: Bot, user_id: int) -> bool:
+    """Fail closed before showing game material outside the group's timeline."""
+    group_id = get_group_id()
+    if not group_id:
+        return False
+    try:
+        member = await bot.get_chat_member(group_id, user_id, request_timeout=10)
+    except Exception as exc:  # noqa: BLE001 — uncertain access must not disclose game material
+        log.info("Strict membership check unavailable error=%s", type(exc).__name__)
+        return False
+    return get_group_id() == group_id and (
+        member.status in ("member", "administrator", "creator")
+        or (member.status == "restricted" and getattr(member, "is_member", False))
+    )
+
+
 def set_runtime_group_id(new_id: int | None) -> None:
     """Set (or clear, with None) the in-memory override. Used by handlers/tests."""
     global _effective

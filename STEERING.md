@@ -450,6 +450,7 @@ Tutti i redirect gruppo → privato usano `?start=<payload>`.
 | `create_poll` | `common.cmd_start` → `events.start_poll_creation` | FSM creazione sondaggio (**admin**, re-check in `cmd_start`) |
 | `manage_trivianerd` (anche legacy `manage_quiz`) / `manage_guess` / `manage_sound` | `common.cmd_start` → `QuizType`/`GuessType(kind).render_list` | Elenco gestione admin di quel tipo (**admin**, re-check). È la landing di `/trivianerd`, `/guessTheGame`, `/soundQuest` dal gruppo — **non** più `admin` (che apriva l'intera dashboard) |
 | `manage_twentyq` | `common.cmd_start` → `twenty_questions.cmd_gestisci_gioco_alduino` → `TwentyQuestionsType.render_list` | Gestione privata del gioco di Alduino, con verifica admin anche all'atterraggio |
+| `tqh_<id>` | `common.cmd_start` → `twenty_questions.open_game_history` | Storico personale v2, solo privato, dopo il gate onboarding e prima di backfill e uscita da Guess/Sound |
 | `trivianerd_<id>` (anche legacy `quiz_<id>`) | `common.cmd_start` → `quiz.start_quiz_session` | Gioca/riprendi Trivia Nerd in privato, senza riavviare timer o progressi |
 | `guess_<id>` | `common.cmd_start` → `guess.start_guess_session` | Gioca un round Guess The Game in privato |
 | `sound_<id>` | `common.cmd_start` → `guess.start_guess_session` | Gioca un round Sound Quest in privato |
@@ -2661,12 +2662,17 @@ Lo storico pubblico proviene dal ledger append-only, non dalla selezione del con
 massimo sei voci cronologiche per pagina, numerate e con verdetto esplicito. Le pagine
 precedenti restano consultabili; un aggiornamento apre l'ultima pagina senza cancellare
 le altre. L'input lungo resta abbreviato nella card per rispettare il limite Telegram.
-Le callback pubbliche `tqhistory` richiedono sessione running/finished, indice valido,
-gruppo e anchor esatti; nessun nuovo messaggio di recupero dopo un tap obsoleto.
-Le modifiche della card condividono il lock di presentazione live/terminale, mai una
-transazione durante Telegram. Il riepilogo finale include lo storico: la sua navigazione
-ricostruisce il settlement **read-only**, senza ripagare o terminalizzare. Nessuna
-riscrittura dei turni storici, migrazione, chiamata AI o nuovo archivio per sfogliare.
+La card live e quella finale mostrano l'ultima pagina. Se ce ne sono altre, un solo
+bottone apre il lettore personale in DM dalla prima pagina. Le callback pubbliche
+`tqhistory` già pubblicate verificano stato, indice, gruppo e anchor esatti e
+aprono lo stesso link: non fanno più edit pubblici. Le callback nel privato
+modificano solo il messaggio del lettore nella sua chat, con controllo del bottone
+di origine. Lettura e navigazione richiedono partita v2 running/finished pubblicata
+nel gruppo effettivo e membership verificata anche in caso di errore API (fail
+closed); il ban resta applicato dal middleware. Chiudere la transazione prima
+di chiamare Telegram. Lo storico rimane nel ledger, non nella FSM; nessun fetch del
+settlement, mutazione, chiamata AI, invio pubblico o nuovo archivio per sfogliare.
+Il trasporto è solo DM: nessun invio effimero non collaudato.
 
 `title_matcher` accetta formattazione, accenti, numeri romani finali e sigle di titoli
 numerati (GTA5 / Grand Theft Auto V). Non applica distanze fuzzy o tagli di sottotitoli;

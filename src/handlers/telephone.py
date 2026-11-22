@@ -65,19 +65,7 @@ def _retry_keyboard(game_id: int):
     return b.as_markup()
 
 
-async def _member(bot, user_id: int) -> bool:
-    """Fail closed for private game material, including transient Telegram errors."""
-    group_id = group_registry.get_group_id()
-    if not group_id:
-        return False
-    try:
-        member = await bot.get_chat_member(group_id, user_id, request_timeout=10)
-        return member.status in ("member", "administrator", "creator") or (
-            member.status == "restricted" and member.is_member
-        )
-    except Exception as exc:  # noqa: BLE001 — no secret delivered on an uncertain membership
-        log.info("Telephone membership unavailable error=%s", type(exc).__name__)
-        return False
+_member = group_registry.verify_current_member
 
 
 def _gallery(view: game.View, number: int, *, comparison: bool = False):

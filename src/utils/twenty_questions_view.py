@@ -99,6 +99,15 @@ def _expiry_lines(expires_at: datetime | None) -> list[str]:
     return [render_expiry(expires_at)]
 
 
+def render_history(view: GameView) -> str:
+    """Keep the private reader focused on the ledger, not the rules or rewards."""
+    lines = ["📖 <b>Storico di Aldu’s Game</b>", f"<b>{esc(view.title)}</b>"]
+    if view.status == "finished" and view.revealed_answer is not None:
+        lines.append(f"🔓 Il gioco era <b>{esc(view.revealed_answer)}</b>.")
+    lines.extend(_history_lines(view) or ["", "Non ci sono ancora turni registrati."])
+    return "\n".join(lines)
+
+
 def render_policy(policy: TwentyQuestionsPolicy) -> str:
     """Render only the immutable policy snapshot, never a live ORM row."""
     return "\n".join((

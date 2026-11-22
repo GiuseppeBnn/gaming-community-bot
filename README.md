@@ -403,9 +403,11 @@ Se il dossier non basta, Alduino risponde **NON LO SO**, senza consumare la doma
 ridurre il premio o registrare una partecipazione. Non è una garanzia contro ogni
 errore dell'AI: il prompt chiede di astenersi quando non può concludere con affidabilità.
 
-Lo storico non si perde dopo le prime domande: nella card trovi domanda e verdetto
-numerati e, quando serve, i pulsanti per sfogliare tutte le pagine. Resta consultabile
-anche a partita conclusa. I testi lunghi sono abbreviati nella card.
+La card del gruppo mostra la pagina più recente dello storico. Quando ci sono
+più pagine, **📖 Sfoglia lo storico** apre il lettore in privato, con domande
+e verdetti numerati: puoi scorrere dall'inizio senza spostare la pagina agli altri
+o interrompere un altro gioco. Resta consultabile anche a partita conclusa.
+I testi lunghi sono abbreviati.
 Titoli come `GTA 5`, `GTA5` e `Grand Theft Auto V` sono equivalenti: grafie sicure e alias
 vengono riconosciuti localmente; sigle meno ovvie, traduzioni e refusi plausibili passano
 al giudice AI. La sola saga o un altro capitolo non bastano. Se il giudice è indisponibile,

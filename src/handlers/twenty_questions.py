@@ -15,6 +15,8 @@ from aiogram.filters.command import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.utils.deep_linking import create_start_link
+from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
@@ -22,7 +24,7 @@ from filters.admin_filter import IsAdminCallbackFilter, IsAdminFilter, is_admin
 from handlers import _mentions
 from handlers._privacy import redirect_to_private
 from handlers.callbacks import TwentyQuestionsCreateCb, TwentyQuestionsHistoryCb, TwentyQuestionsStatusCb
-from services import ai_game_service, ai_game_rewards, ai_service, group_registry, schedule_service
+from services import ai_game_service, ai_service, group_registry, schedule_service
 from services.twenty_questions_ai import classify_title
 from services.ai_game_types import (
     DEFAULT_DURATION_SECONDS,
@@ -45,6 +47,7 @@ from utils.twenty_questions_view import (
     GAME_INSTRUCTIONS,
     GAME_STATUS_HINT,
     render_expiry,
+    render_history,
     render_live_card,
     render_personal_status,
     render_personal_turn,
@@ -435,7 +438,10 @@ async def show_game_status(
         )
         return
     if not in_group:
-        await message.answer(render_personal_status(view, quota, now=_presentation_now(), in_group=False))
+        await message.answer(
+            render_personal_status(view, quota, now=_presentation_now(), in_group=False),
+            reply_markup=await _history_entry(message.bot, view),
+        )
         return
     if view.anchor_message_id is None:
         await refresh_group_card(message.bot, db_session, view)
@@ -723,7 +729,7 @@ async def refresh_group_card(
             anchor_message_id=current.anchor_message_id,
             text=render_live_card(current, now=_presentation_now()),
             strict=strict,
-            reply_markup=_history_keyboard(current),
+            reply_markup=await _history_entry(bot, current),
         )
 
 
@@ -778,8 +784,32 @@ async def publish_terminal(
             anchor_message_id=anchor_message_id,
             text=render_terminal_card(result, winner_html=winner_html, history=current),
             strict=strict,
-            reply_markup=_history_keyboard(current) if current is not None else None,
+            reply_markup=await _history_entry(bot, current),
         )
+
+
+HISTORY_LINK_PREFIX = "tqh_"
+_MAX_GAME_ID = 2**31 - 1  # ai_game_sessions.id is a SQL Integer.
+_HISTORY_UNAVAILABLE = "Storico non disponibile."
+
+
+async def _history_link(bot: Bot, session_id: int) -> str | None:
+    try:
+        return await create_start_link(bot, f"{HISTORY_LINK_PREFIX}{session_id}")
+    except Exception as exc:  # noqa: BLE001 — unavailable bot identity must not block a card
+        log.info("History deep link unavailable error=%s", type(exc).__name__)
+        return None
+
+
+async def _history_entry(bot: Bot, view: GameView | None) -> InlineKeyboardMarkup | None:
+    if view is None or view.policy.version != 2 or view.history_pages <= 1:
+        return None
+    link = await _history_link(bot, view.session_id)
+    if link is None:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📖 Sfoglia lo storico", url=link),
+    ]])
 
 
 def _history_keyboard(view: GameView) -> InlineKeyboardMarkup | None:
@@ -803,42 +833,85 @@ def _history_keyboard(view: GameView) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[[button] for button in buttons])
 
 
+async def _read_history(db_session: AsyncSession, session_id: int, page: int) -> GameView | None:
+    if not 0 < session_id <= _MAX_GAME_ID or page < 0:
+        await db_session.rollback()
+        return None
+    try:
+        view = await ai_game_service.get_game_view(db_session, session_id, history_page=page)
+    finally:
+        await db_session.rollback()
+    if (
+        view is None or view.status not in ("running", "finished") or view.policy.version != 2
+        or view.group_id != group_registry.get_group_id() or view.anchor_message_id is None
+        or page >= view.history_pages
+    ):
+        return None
+    return view
+
+
+async def open_game_history(message: Message, db_session: AsyncSession, payload: str) -> None:
+    """A read-only /start destination; leaves the private FSM untouched."""
+    if message.chat.type != ChatType.PRIVATE or message.from_user is None:
+        await db_session.rollback()
+        return
+    value = payload.removeprefix(HISTORY_LINK_PREFIX)
+    session_id = int(value) if len(value) <= 10 and value.isascii() and value.isdecimal() else 0
+    view = await _read_history(db_session, session_id, 0)
+    if view is None or not await group_registry.verify_current_member(message.bot, message.from_user.id):
+        await message.answer(_HISTORY_UNAVAILABLE)
+        return
+    await message.answer(render_history(view), parse_mode=ParseMode.HTML, reply_markup=_history_keyboard(view))
+
+
 @router.callback_query(TwentyQuestionsHistoryCb.filter(), F.message.chat.type != ChatType.PRIVATE)
 async def cb_game_history(
     callback: CallbackQuery, callback_data: TwentyQuestionsHistoryCb, db_session: AsyncSession,
 ) -> None:
-    """Browse the append-only ledger on its exact group anchor, never generate or pay."""
-    async with _card_publish_lock(callback_data.session_id):
-        view = await ai_game_service.get_game_view(
-            db_session, callback_data.session_id, history_page=callback_data.page,
+    """Previously published buttons can open the reader, never edit the group card."""
+    view = await _read_history(db_session, callback_data.session_id, callback_data.page)
+    if (
+        view is None or callback.message is None or callback.message.chat.id != view.group_id
+        or callback.message.message_id != view.anchor_message_id
+    ):
+        await callback.answer(_HISTORY_UNAVAILABLE)
+        return
+    link = await _history_link(callback.bot, view.session_id)
+    if link is None:
+        await callback.answer(_HISTORY_UNAVAILABLE)
+        return
+    await callback.answer(url=link)
+
+
+@router.callback_query(TwentyQuestionsHistoryCb.filter(), F.message.chat.type == ChatType.PRIVATE)
+async def cb_private_game_history(
+    callback: CallbackQuery, callback_data: TwentyQuestionsHistoryCb, db_session: AsyncSession,
+) -> None:
+    """Page only a reader message in the clicker's own DM."""
+    message = callback.message
+    if (
+        not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
+        or message.chat.id != callback.from_user.id or message.reply_markup is None
+        or not any(
+            button.callback_data == callback_data.pack()
+            for row in message.reply_markup.inline_keyboard for button in row
         )
-        if (
-            view is None or view.status not in ("running", "finished") or view.policy.version != 2
-            or callback.message is None or callback.message.chat.id != view.group_id
-            or callback.message.message_id != view.anchor_message_id
-            or callback_data.page < 0 or callback_data.page >= view.history_pages
-        ):
-            await db_session.rollback()
-            await callback.answer("Storico non disponibile.")
-            return
-        if view.status == "finished":
-            result = await ai_game_rewards.get_terminal_result(db_session, view.session_id)
-            winner = (
-                await _mentions.mention(db_session, result.winner_tg_id)
-                if result.winner_tg_id is not None else None
-            )
-            text = render_terminal_card(result, winner_html=winner, history=view)
-        else:
-            text = render_live_card(view, now=_presentation_now())
-        await db_session.commit()
+    ):
+        await db_session.rollback()
+        await callback.answer(_HISTORY_UNAVAILABLE)
+        return
+    view = await _read_history(db_session, callback_data.session_id, callback_data.page)
+    if view is None or not await group_registry.verify_current_member(callback.bot, callback.from_user.id):
+        await callback.answer(_HISTORY_UNAVAILABLE)
+        return
+    try:
         await callback.answer()
-        try:
-            await callback.bot.edit_message_text(
-                chat_id=view.group_id, message_id=view.anchor_message_id,
-                text=text, parse_mode=ParseMode.HTML, reply_markup=_history_keyboard(view),
-            )
-        except Exception as exc:  # noqa: BLE001 — presentation only, no replacement post on a stale tap
-            log.info("Game history edit unavailable session=%s error=%s", view.session_id, type(exc).__name__)
+        await callback.bot.edit_message_text(
+            chat_id=message.chat.id, message_id=message.message_id,
+            text=render_history(view), parse_mode=ParseMode.HTML, reply_markup=_history_keyboard(view),
+        )
+    except TelegramBadRequest:  # Stale/deleted reader or a duplicate tap; no replacement message.
+        log.debug("History reader no longer editable session=%s", view.session_id)
 
 
 def _guess(text: str) -> str | None:
