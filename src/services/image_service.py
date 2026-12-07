@@ -25,6 +25,7 @@ from services import ai_budget
 log = logging.getLogger(__name__)
 _API = "https://openrouter.ai/api/v1"
 _MAX_RESPONSE = 12 * 1024 * 1024
+_MAX_ERROR_RESPONSE = 16 * 1024
 _STYLE = (
     "Create one richly detailed cinematic scene with a square composition. "
     "Unless the scene explicitly specifies another visual medium, use photorealistic rendering: "
@@ -75,6 +76,10 @@ class ImageError(RuntimeError):
         self.http_status = http_status
         self.retryable = retryable
 
+    @property
+    def allows_new_scene(self) -> bool:
+        return self.stage == "generation" and self.kind in ("request_rejected", "content_rejected")
+
 
 def _money(value: object) -> int:
     try:
@@ -110,17 +115,50 @@ def validate_endpoint(data: dict, provider: str, cap: int) -> int:
     raise ImageError("No fixed-price image endpoint within the configured ceiling")
 
 
-async def _read_json(response: aiohttp.ClientResponse) -> dict:
+async def _read_json(response: aiohttp.ClientResponse, *, max_bytes: int = _MAX_RESPONSE) -> dict:
     # The container has a 300 MB memory limit: do not buffer unbounded base64.
     body = bytearray()
-    async for chunk in response.content.iter_chunked(64 * 1024):
-        body.extend(chunk)
-        if len(body) > _MAX_RESPONSE:
+    async for chunk in response.content.iter_chunked(min(64 * 1024, max_bytes)):
+        if len(body) + len(chunk) > max_bytes:
             raise ImageError("Image response too large")
+        body.extend(chunk)
     value = json.loads(body)
     if not isinstance(value, dict):
         raise ImageError("Invalid image response")
     return value
+
+
+async def _rejection_kind(response: aiohttp.ClientResponse) -> str:
+    """Classify without logging provider prose, metadata, or the user's scene."""
+    status = response.status
+    generic = "request_rejected" if status in (400, 422) else "http"
+    if status not in (400, 403, 404, 422):
+        return generic
+    try:
+        async with asyncio.timeout(1):
+            payload = await _read_json(response, max_bytes=_MAX_ERROR_RESPONSE)
+    except (aiohttp.ClientError, TimeoutError, ValueError, ImageError):
+        return generic  # Diagnostics cannot change the confirmed HTTP outcome.
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return generic
+    metadata = error.get("metadata")
+    if isinstance(metadata, dict):
+        if metadata.get("error_type") in ("content_policy_violation", "refusal") or (
+            isinstance(metadata.get("flagged_input"), str)
+            and isinstance(metadata.get("reasons"), list)
+            and bool(metadata["reasons"])
+        ):
+            return "content_rejected"
+    message = error.get("message")
+    if isinstance(message, str):
+        # Fixed OpenRouter Image API messages, never print the original text.
+        text = message.lower()
+        if text.startswith(("no model found for ", "no endpoint found for ", "no provider for ")) or (
+            text.startswith("model ") and "does not support image output" in text
+        ):
+            return "route_rejected"
+    return generic
 
 
 def _decode(data: dict) -> bytes:
@@ -219,7 +257,7 @@ async def generate(
                     raise ImageError(
                         "Image provider unavailable",
                         stage="generation",
-                        kind="http",
+                        kind=await _rejection_kind(response),
                         http_status=response.status,
                         retryable=response.status == 429 or response.status >= 500,
                     )

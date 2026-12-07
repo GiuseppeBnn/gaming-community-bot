@@ -156,10 +156,18 @@ Fonti ufficiali:
 - Membership verificata fail-closed prima di consegnare e prima di generare;
   `protect_content` sui DM. Non impedisce screenshot o accordi tra partecipanti.
 - Massimo un POST per job ammesso. Un transitorio gestito consente una sola
-  conferma manuale, con nuovo token e contatore SQL per tappa. Il secondo errore,
+  conferma manuale, con nuovo token e contatore SQL per tappa. Su rifiuto
+  della richiesta (400/422 generico o moderazione identificata), la seconda
+  possibilità richiede una scena diversa in risposta al prompt originale,
+  entro due minuti. Nessun fallback di modello, ripetizione del prompt respinto
+  o tentativo extra oltre il tetto per tappa. Un'incompatibilità della route
+  identificata non sblocca questa possibilità. Il secondo errore,
   un errore permanente o un upload Telegram fallito chiudono la catena, senza
   rigenerazioni automatiche. Un job orfano scade dopo 240s e una prenotazione
   finanziaria orfana resta conservativamente impegnata nel budget.
+- I log classificano i rifiuti usando solo categorie fisse. Lettura del corpo
+  diagnostico limitata a 16 KiB e 1s; nessun prompt, risposta integrale o
+  metadato di moderazione viene registrato.
 - Sono conservati soltanto `file_id` Telegram e descrizioni nella partita, non
   base64 nel DB. La risposta HTTP è limitata a 12 MiB e validata come PNG/JPEG.
 - Il confronto usa una sola composizione locale con Pillow, fuori dall'event

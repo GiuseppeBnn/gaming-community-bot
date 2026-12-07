@@ -20,6 +20,10 @@ Modifiche rilevanti al bot. Formato ispirato a
   testi, precedenza degli errori, transazioni, configurazione e policy AI.
 
 ### Corretto
+- **Telefono senza fili** — un rifiuto della richiesta immagini non chiude subito
+  la staffetta: resta un invio manuale con una scena diversa. Il bot non ripete
+  la richiesta rifiutata, conserva il limite di due tentativi per tappa e
+  distingue rifiuto, moderazione e configurazione nei log senza esporre contenuti.
 - **Guess the Game / Sound Quest** — chi arriva tardi vede la prima scadenza fra
   quella personale e quella del round. Oltre quella del round non si entra e
   non si spendono tentativi, anche se la chiusura automatica deve ancora partire.

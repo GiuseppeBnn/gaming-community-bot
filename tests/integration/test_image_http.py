@@ -19,7 +19,8 @@ PNG = b"\x89PNG\r\n\x1a\nfake-local-http-image"
 @pytest.fixture
 async def http_api(monkeypatch):
     control = SimpleNamespace(
-        status=200, discovery_status=200, delay=False, calls=[], release=asyncio.Event()
+        status=200, discovery_status=200, delay=False, calls=[], release=asyncio.Event(),
+        error_body={"error": {"message": "SECRET-DO-NOT-LOG private scene"}},
     )
 
     async def discovery(request):
@@ -47,9 +48,7 @@ async def http_api(monkeypatch):
             await control.release.wait()
             return web.Response(status=503)
         if control.status != 200:
-            return web.json_response(
-                {"error": {"message": "SECRET-DO-NOT-LOG private scene"}}, status=control.status
-            )
+            return web.json_response(control.error_body, status=control.status)
         body = json.dumps(
             {
                 "data": [{"b64_json": base64.b64encode(PNG).decode(), "media_type": "image/png"}],
@@ -102,19 +101,49 @@ async def test_real_chunked_json_transport(http_api):
 
 
 @pytest.mark.parametrize(
-    "status,retryable", [(400, False), (401, False), (429, True), (502, True), (503, True)]
+    "status,kind,retryable", [
+        (400, "request_rejected", False), (401, "http", False), (429, "http", True),
+        (502, "http", True), (503, "http", True),
+    ],
 )
 async def test_real_http_errors_are_safe_classified_and_never_auto_retried(
-    http_api, status, retryable, caplog
+    http_api, status, kind, retryable, caplog
 ):
     http_api.status = status
     with pytest.raises(image.ImageError) as caught:
         await call()
     assert caught.value.stage == "generation" and caught.value.http_status == status
-    assert caught.value.kind == "http" and caught.value.retryable is retryable
+    assert caught.value.kind == kind and caught.value.retryable is retryable
     assert len(http_api.calls) == 1
     assert http_api.settle.await_count == 1
     assert "SECRET-DO-NOT-LOG" not in caplog.text and "private scene" not in caplog.text
+
+
+@pytest.mark.parametrize("status,message,metadata,kind", [
+    (400, "Provider returned error", {}, "request_rejected"),
+    (400, "No provider for test/image supports the requested parameter(s)", {}, "route_rejected"),
+    (404, 'No endpoint found for model "test/image"', {}, "route_rejected"),
+    (403, "Returned an error", {"error_type": "content_policy_violation"}, "content_rejected"),
+    (403, "Returned an error", {"reasons": ["SECRET-DO-NOT-LOG"]}, "content_rejected"),
+    (403, "Permission denied", {"error_type": "permission_denied"}, "http"),
+    (422, "Invalid request", {"error_type": "unrecognized-private-value"}, "request_rejected"),
+])
+async def test_image_rejection_reason_is_allowlisted_without_exposing_provider_body(
+    http_api, status, message, metadata, kind, caplog,
+):
+    http_api.status = status
+    http_api.error_body = {"error": {
+        "message": f"{message} SECRET-DO-NOT-LOG",
+        "metadata": {**metadata, "flagged_input": "private scene"},
+    }}
+    with pytest.raises(image.ImageError) as caught:
+        await call()
+    assert caught.value.kind == kind
+    assert not caught.value.retryable
+    assert len(http_api.calls) == 1
+    assert http_api.settle.await_args.kwargs["actual_microusd"] == 0
+    assert "private scene" not in caplog.text + str(caught.value)
+    assert "SECRET-DO-NOT-LOG" not in caplog.text + str(caught.value)
 
 
 async def test_real_transport_timeout_is_recoverable_but_not_automatically_retried(

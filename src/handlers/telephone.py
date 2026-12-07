@@ -408,7 +408,7 @@ async def reply(message: Message, db_session: AsyncSession) -> None:
     await db_session.commit()
     if view is None:
         await message.answer(
-            "Passaggio già inviato, scaduto o chiuso: nessuna nuova immagine generata."
+            "Descrizione già inviata o passaggio non più disponibile: nessuna nuova immagine generata."
         )
         return
     await _run_generation(message, db_session, c, view, description)
@@ -439,8 +439,11 @@ async def _run_generation(
         await db_session.commit()
     except Exception as exc:  # noqa: BLE001 — no blind paid retry; reveal any completed prefix
         await db_session.rollback()
-        recoverable = isinstance(exc, image_service.ImageError) and exc.retryable
-        paused = recoverable and await game.pause_generation(db_session, c)
+        new_scene = isinstance(exc, image_service.ImageError) and exc.allows_new_scene
+        paused = (
+            isinstance(exc, image_service.ImageError) and (exc.retryable or new_scene)
+            and await game.pause_generation(db_session, c, new_scene=new_scene)
+        )
         if not paused:
             await game.finish(db_session, c.game_id, "image_error")
         await db_session.commit()
@@ -456,7 +459,13 @@ async def _run_generation(
             paused,
             location,
         )
-        if paused:
+        if paused and new_scene:
+            await message.answer(
+                "✍️ Il servizio immagini ha rifiutato la richiesta. La staffetta è salva.\n"
+                "Hai 2 minuti per rispondere al messaggio originale del turno con una scena diversa. "
+                "Resta un solo tentativo: non riprovo in automatico."
+            )
+        elif paused:
             reason = (
                 "Il provider immagini non ha risposto in tempo."
                 if exc.kind == "timeout"

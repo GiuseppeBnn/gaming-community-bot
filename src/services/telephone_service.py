@@ -387,6 +387,11 @@ async def _admit_generation(
     description = description.strip()
     if not settings.telephone_enabled or not 1 <= len(description) <= 150:
         return None
+    visit = select(TelephoneVisit.token).where(TelephoneVisit.token == c.token)
+    if expected_kind == "writing":
+        # A confirmed rejection may reopen writing on the original prompt.
+        # A replay of that reply must not send the same payload again.
+        visit = visit.where(TelephoneVisit.description.is_distinct_from(description))
     result = await session.execute(
         update(AIGameSession)
         .where(
@@ -398,6 +403,7 @@ async def _admit_generation(
             AIGameSession.pending_kind == expected_kind,
             AIGameSession.pending_since > now - timedelta(seconds=CLAIM_SECONDS),
             AIGameSession.expires_at > now,
+            exists(visit),
             exists(
                 select(TelephoneGame.session_id).where(
                     TelephoneGame.session_id == c.game_id,
@@ -427,8 +433,10 @@ async def _admit_generation(
     return view
 
 
-async def pause_generation(session: AsyncSession, c: Claim, *, now: datetime | None = None) -> bool:
-    """Only a transient, handled failure can offer one explicit paid retry."""
+async def pause_generation(
+    session: AsyncSession, c: Claim, *, new_scene: bool = False, now: datetime | None = None,
+) -> bool:
+    """Keep the one remaining attempt for a manual retry or a genuinely new reply."""
     now = now or schedule_service.utcnow()
     result = await session.execute(
         update(AIGameSession)
@@ -445,7 +453,7 @@ async def pause_generation(session: AsyncSession, c: Claim, *, now: datetime | N
                 )
             ),
         )
-        .values(pending_kind="retry", pending_since=now)
+        .values(pending_kind="writing" if new_scene else "retry", pending_since=now)
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:

@@ -245,6 +245,17 @@ async def test_budget_failure_never_posts(api):
     api.settle.assert_not_awaited()
 
 
+@pytest.mark.parametrize("body", [b"not json", b"[]", b"x" * (image._MAX_ERROR_RESPONSE + 1)])
+async def test_bad_error_body_preserves_confirmed_rejection_and_zero_cost(api, body):
+    api.client.output = Response(status=400, body=body)
+    with pytest.raises(image.ImageError) as caught:
+        await generate()
+    assert caught.value.allows_new_scene
+    assert caught.value.http_status == 400
+    assert api.settle.await_args.kwargs["actual_microusd"] == 0
+    assert api.settle.await_args.kwargs["status"] == "rejected"
+
+
 async def test_admin_command_has_distinct_audit_feature_but_same_budget(api):
     assert await image.generate("a penguin",model=MODEL,provider=PROVIDER,cap_microusd=12000,feature="admin_image") == PNG
     assert api.reserve.call_args.kwargs["feature"] == "admin_image"
@@ -303,9 +314,8 @@ def test_invalid_images_are_not_telegram_media(data):
         image._decode(data)
 
 
-async def test_bounded_response_and_non_object_json(api, monkeypatch):
-    monkeypatch.setattr(image, "_MAX_RESPONSE", 3)
+async def test_bounded_response_and_non_object_json():
     with pytest.raises(image.ImageError, match="too large"):
-        await image._read_json(Response(body=b"1234"))
+        await image._read_json(Response(body=b"1234"), max_bytes=3)
     with pytest.raises(image.ImageError, match="Invalid image response"):
         await image._read_json(Response(body=b"[]"))

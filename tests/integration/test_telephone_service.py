@@ -298,3 +298,28 @@ async def test_concurrent_manual_retry_has_one_admitted_job(pg_sessions):
     assert sum(r is not None for r in results) == 1
     async with pg_sessions() as s:
         assert (await game.get_view(s, game_id)).attempts == 2
+
+
+@pytest.mark.pg
+async def test_rewrite_never_reposts_rejected_scene_and_admits_one_new_job(pg_sessions):
+    import asyncio
+
+    async with pg_sessions() as s:
+        game_id = await running(s)
+        c = await writing(s, game_id)
+        assert await game.begin_generation(s, c, "first", now=NOW)
+        assert await game.pause_generation(s, c, new_scene=True, now=NOW)
+        await s.commit()
+
+    async def submit(text):
+        async with pg_sessions() as s:
+            result = await game.begin_generation(s, c, text, now=NOW)
+            await s.commit()
+            return result
+
+    assert await submit(" first ") is None
+    results = await asyncio.gather(submit("second"), submit("another"))
+    assert sum(result is not None for result in results) == 1
+    async with pg_sessions() as s:
+        assert (await game.get_view(s, game_id)).attempts == 2
+        assert not await game.pause_generation(s, c, new_scene=True, now=NOW)

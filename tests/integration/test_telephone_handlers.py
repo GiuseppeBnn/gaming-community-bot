@@ -595,6 +595,36 @@ def retry_callback(bot, game_id, *, user=10, action="retry"):
     ), TelephoneCb(action=action, game_id=game_id)
 
 
+@pytest.mark.parametrize("fail_again", [False, True])
+async def test_rejected_scene_gets_one_new_description_without_closing_the_relay(
+    session, setup, fail_again,
+):
+    bot, state, generator = setup
+    game_id = await running(session)
+    await ui.join(Message(bot), state, session, game_id)
+    prompt = await prompt_id(session, game_id, 10)
+    rejection = ui.image_service.ImageError(
+        "safe", kind="request_rejected", stage="generation", http_status=400,
+    )
+    generator.side_effect = rejection
+    await ui.reply(Message(bot, text="first scene", reply_id=prompt), session)
+    view = await game.get_view(session, game_id)
+    assert view.status == "running" and view.kind == "writing" and view.attempts == 1
+    assert any("scena diversa" in t for _, t, _ in bot.sent)
+    cb, data = retry_callback(bot, game_id)
+    await ui.retry_control(cb, data, state, session)
+    await ui.reply(Message(bot, text=" first scene ", reply_id=prompt), session)
+    assert generator.await_count == 1  # No repeat of the rejected payload.
+    generator.side_effect = rejection if fail_again else None
+    await ui.reply(Message(bot, text="different scene", reply_id=prompt), session)
+    view = await game.get_view(session, game_id)
+    assert generator.await_count == 2
+    assert view.status == ("finished" if fail_again else "running")
+    assert view.stage == (1 if fail_again else 2)
+    await ui.reply(Message(bot, text="third scene", reply_id=prompt), session)
+    assert generator.await_count == 2
+
+
 async def test_transient_timeout_is_paused_and_one_manual_retry_can_succeed(session, setup):
     bot, state, generator = setup
     game_id = await running(session)

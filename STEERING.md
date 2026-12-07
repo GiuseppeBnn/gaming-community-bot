@@ -2497,6 +2497,12 @@ i partecipanti; si azzera soltanto dopo il completamento. Retry manuale = nuovo
 token CAS, quindi doppio click e completamenti tardivi non generano/scrivono due
 volte. Nessun retry pagato automatico, neppure dopo restart. Al secondo errore o
 su errore permanente si rivela il prefisso raccolto. Il cap mensile non aumenta.
+Un rifiuto della richiesta (400/422 non attribuito alla route, o moderazione
+identificata) riapre invece `writing` per al massimo 120s sul prompt già consegnato.
+Il SQL verifica la nuova descrizione e usa lo stesso tetto di due job per tappa:
+la stessa descrizione e i vecchi bottoni retry non possono riavviare il POST.
+La sola diagnostica classifica un corpo errore limitato a 16 KiB e 1s; nei log
+entra solo una categoria fissa. Il rifiuto della route resta permanente.
 Una generazione ammessa prima della deadline può terminare; poi si chiude.
 I log riportano stage/kind/status HTTP, durata e request-id tecnico, mai prompt,
 corpi di errore, credenziali o descrizioni.
