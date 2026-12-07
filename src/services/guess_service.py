@@ -148,6 +148,16 @@ async def list_ready(session: AsyncSession, kind: str) -> list[GuessRound]:
     ).scalars().all())
 
 
+async def list_playable(session: AsyncSession, kind: str) -> list[GuessRound]:
+    """Public views must not advertise a round waiting for its close task."""
+    rounds = await list_manageable(session, kind)
+    at = now()
+    return [
+        r for r in rounds
+        if r.status == "running" and ((ends_at := deadline(r)) is None or at < ends_at)
+    ]
+
+
 async def set_status(session: AsyncSession, round_id: int, status: str) -> None:
     round_ = await get_round(session, round_id)
     if round_ is None:
@@ -431,17 +441,15 @@ async def start_or_resume(
     return sess
 
 
-def deadline(round_: GuessRound, sess: GuessSession) -> datetime | None:
-    """When this player's time runs out; ``None`` when the round has no limit.
-
-    Derived, not stored, and checked on submission — no asyncio timer, no
-    in-memory map, nothing to lose on a restart. The quiz needs timers because its
-    clock is per question; here it is per session, and the simpler shape is the
-    safer one.
-    """
-    if round_.time_limit_seconds <= 0:
-        return None
-    return sess.started_at + timedelta(seconds=round_.time_limit_seconds)
+def deadline(round_: GuessRound, sess: GuessSession | None = None) -> datetime | None:
+    """Round close, or the earlier of that and the player's personal deadline."""
+    ends_at = round_.closes_at
+    if ends_at is None and round_.started_at is not None and round_.round_duration_seconds > 0:
+        ends_at = round_.started_at + timedelta(seconds=round_.round_duration_seconds)
+    if sess is None or round_.time_limit_seconds <= 0:
+        return ends_at
+    personal = sess.started_at + timedelta(seconds=round_.time_limit_seconds)
+    return min(ends_at, personal) if ends_at is not None else personal
 
 
 async def _counters(

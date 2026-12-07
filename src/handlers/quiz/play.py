@@ -75,8 +75,12 @@ async def advance(bot: Bot, db_session: AsyncSession, quiz_id: int, user_id: int
     if not owned:
         await db_session.commit()
         if delivery.state == "open":
-            if delivery.expires_at is not None and delivery.expires_at <= schedule_service.utcnow():
-                await expire(bot, db_session, delivery.token)
+            now = schedule_service.utcnow()
+            if delivery.expires_at is not None and delivery.expires_at <= now:
+                if now >= polls.fallback_expiry_at(delivery.expires_at):
+                    await expire(bot, db_session, delivery.token)
+                else:
+                    await bot.send_message(user_id, "⏱️ Domanda chiusa: aspetto l’esito di Telegram.")
             else:
                 await bot.send_message(
                     user_id,

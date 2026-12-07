@@ -20,6 +20,11 @@ Modifiche rilevanti al bot. Formato ispirato a
   testi, precedenza degli errori, transazioni, configurazione e policy AI.
 
 ### Corretto
+- **Guess the Game / Sound Quest** — chi arriva tardi vede la prima scadenza fra
+  quella personale e quella del round. Oltre quella del round non si entra e
+  non si spendono tentativi, anche se la chiusura automatica deve ancora partire.
+- **Trivia Nerd** — riaprire un sondaggio appena chiuso aspetta l'esito di Telegram
+  dentro la finestra già prevista; non scarta un voto in transito e non resetta il timer.
 - **Immagini: rimosso il fumetto obbligatorio** — resa cinematografica e di default
   fotorealistica, con texture, materiali, luce e profondità curati; rispettati mezzi
   visivi espliciti e soggetti fantastici. Stesso modello, PNG 1K, step, budget e timeout:

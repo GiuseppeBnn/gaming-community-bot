@@ -222,6 +222,19 @@ async def test_resume_after_downtime_expires_original_question_not_a_new_timer(s
     assert await quiz_service.correct_count(session, quiz.id, 42) == 0
 
 
+async def test_reopening_at_timeout_does_not_discard_a_native_vote_in_transit(session, monkeypatch):
+    quiz, bot, row = await started(session, limit=30, count=1)
+    received_at = row.expires_at + timedelta(seconds=1)
+    monkeypatch.setattr(schedule_service, "utcnow", lambda: received_at)
+    await play.start_quiz_session(Message(bot), session, quiz.id)
+    assert "aspetto" in bot.said
+    assert len(bot.polls) == 1
+    await on_poll_answer(answer(row.tg_poll_id), session, bot)
+    assert await quiz_service.correct_count(session, quiz.id, 42) == 1
+    assert "Trivia Nerd completato" in bot.said
+    assert "Nessuna risposta" not in bot.said
+
+
 async def test_stop_failure_does_not_block_next_question(session):
     quiz, bot, row = await started(session)
     bot.stop_error = TimeoutError("network")

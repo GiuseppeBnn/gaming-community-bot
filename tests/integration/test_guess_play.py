@@ -208,6 +208,81 @@ async def test_same_saga_feedback_counts_attempt_but_never_solves(
 
 
 @pytest.mark.parametrize("kind", ["guess", "sound"])
+@pytest.mark.parametrize("closing", ["absolute", "duration"])
+async def test_late_entry_saga_and_resume_respect_round_close_before_scheduler(
+    session, round_, state, monkeypatch, user_factory, kind, closing,
+):
+    from unittest.mock import AsyncMock
+
+    from aiogram.filters.command import CommandObject
+
+    from handlers import common
+
+    await user_factory(7, onboarding_completed=True)
+    monkeypatch.setattr(common, "_ensure_welcome_trophy", AsyncMock())
+    round_id = round_.id
+    round_.kind = kind
+    round_.media_kind = "audio" if kind == "sound" else "photo"
+    started = gs.now()
+    ends_at = started + timedelta(minutes=10)
+    if closing == "absolute":
+        round_.closes_at = ends_at
+    else:
+        round_.started_at = started
+        round_.round_duration_seconds = 600
+    round_.time_limit_seconds = 300
+    await session.commit()
+    clock = ends_at - timedelta(seconds=30)
+    monkeypatch.setattr(gs, "now", lambda: clock)
+    judged = []
+
+    async def series(_, __, raw):
+        judged.append(raw)
+        return Verdict(correct=False, source="ai", same_series=True)
+
+    monkeypatch.setattr(guess_judge, "judge", series)
+    message = _Msg()
+    await pl.start_guess_session(message, session, state, round_id)
+    assert message.bot.media == [(7, "FILE")]
+    first = await gs.get_session(session, round_id, 7)
+    first_join = first.started_at
+    verdict = _Msg("Doom II")
+    await pl.fsm_answer(verdict, session, state)
+    assert "Saga corretta" in verdict.said and "2</b> tentativi rimasti" in verdict.said
+    await pl.cb_quit(_ResumeCb(""), state)
+    # Opening another view must not touch the previous round or its attempts.
+    help_view = _Msg()
+    await common.cmd_start(help_view, CommandObject(command="start", args="help"), state, session)
+    assert help_view.said
+    resume = GuessPlayCb(action="resume", round_id=round_id)
+    callback = _ResumeCb(resume.pack())
+    clock = ends_at - timedelta(seconds=5)
+    await pl.cb_resume(callback, session, state, resume)
+    assert "2</b> tentativi rimasti" in callback.message.said
+    assert (await gs.get_session(session, round_id, 7)).started_at == first_join
+
+    clock = ends_at
+    late = _Msg("Doom")
+    await pl.fsm_answer(late, session, state)
+    assert judged == ["Doom II"]
+    assert await state.get_state() is None
+    assert "Tempo scaduto" in late.said
+    await state.set_state(pl.GuessPlayStates.answering)
+    await state.set_data({"round_id": round_id + 1})  # An unrelated round now owns the DM.
+    expired = _ResumeCb(resume.pack())
+    await pl.cb_resume(expired, session, state, resume)
+    assert "Tempo scaduto" in expired.message.said and not expired.message.bot.media
+    assert (await state.get_data())["round_id"] == round_id + 1
+    fresh = _Msg(user_id=8)
+    await pl.start_guess_session(fresh, session, state, round_id)
+    assert not fresh.bot.media and await gs.get_session(session, round_id, 8) is None
+    current = await gs.get_round(session, round_id)
+    assert current.status == "running"  # No manual close.
+    assert await gs.attempts_left(session, current, 7) == 2
+    assert f"{schedule_service.to_local(ends_at):%H:%M}" in message.said
+
+
+@pytest.mark.parametrize("kind", ["guess", "sound"])
 async def test_resuming_expired_session_does_not_reenter_answer_mode(
     session, round_, state, monkeypatch, kind,
 ):

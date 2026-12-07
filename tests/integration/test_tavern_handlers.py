@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import update
 
-from database.models import TavernOffer
+from database.models import TavernOffer, User
 from handlers import tavern
 from handlers.callbacks import TavernCb
 from services import consumable_service as stock, group_registry, tavern_service as gifts
@@ -412,6 +412,45 @@ async def test_group_consumption_confirms_updates_and_calls_ai_only_after_commit
     await call(cb, session, tavern.cb_receive)
     ai.assert_awaited_once_with(KEY, 2)
     assert await stock.purchase_counts(session, 1) == {KEY: 1}
+
+
+async def test_gift_with_no_usernames_survives_spectator_replay_and_ai_outage(
+    session, accounts, monkeypatch,
+):
+    for uid, name in ((1, "Alice & Co."), (2, "Bob <Player>")):
+        await session.execute(update(User).where(User.tg_id == uid).values(
+            username=None, full_name=name,
+        ))
+    await session.commit()
+    row = await offer(session, prepared=True)
+    reactions = tavern.tavern_reactions
+    monkeypatch.setattr(reactions.settings, "openrouter_api_key", "fake")
+    monkeypatch.setattr(reactions.cooldown, "remaining", lambda *args: 0)
+    monkeypatch.setattr(reactions.cooldown, "mark", lambda *args: None)
+    provider = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(reactions.ai_service, "generate_completion", provider)
+
+    sender = await call(callback("confirm", offer_id=row.id), session)
+    row = await gifts.get_offer(session, row.id)
+    _, public = sender.bot.send_message.await_args.args
+    assert 'Un\'offerta per <a href="tg://user?id=2">Bob &lt;Player&gt;</a>' in public
+    assert 'Da <a href="tg://user?id=1">Alice &amp; Co.</a>' in public
+    group_message = message(chat_id=GROUP, chat_type="supergroup", mid=row.message_id)
+    for uid in (1, 3):  # Neither sender nor spectator can consume the recipient's unit.
+        other = callback("drink", uid=uid, offer_id=row.id, ref=row.purchase_id, msg=group_message)
+        await call(other, session, tavern.cb_receive)
+        assert other.answer.await_args.kwargs["show_alert"]
+    assert await stock.consumed_by(session, row.purchase_id) is None
+
+    recipient = callback("drink", uid=2, offer_id=row.id, ref=row.purchase_id, msg=group_message)
+    await call(recipient, session, tavern.cb_receive)
+    assert "Consumato" in recipient.answer.await_args.args[0]
+    assert recipient.answer.await_args.kwargs["show_alert"]
+    assert reactions.FALLBACK_REACTION in recipient.bot.edit_message_text.await_args.kwargs["text"]
+    await call(recipient, session, tavern.cb_receive)
+    assert await stock.consumed_by(session, row.purchase_id) == 2
+    provider.assert_awaited_once()
+    recipient.bot.edit_message_text.assert_awaited_once()
 
 
 async def test_private_gift_consumption_updates_only_its_existing_public_card(session, accounts, monkeypatch):

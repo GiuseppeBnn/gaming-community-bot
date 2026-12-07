@@ -5,6 +5,7 @@ player gets a 'play' button for a running round, or a clear 'none active' messag
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -13,8 +14,9 @@ from aiogram.enums import ChatType
 import filters.admin_filter as af
 from database.models import GuessRound
 from handlers.callbacks import EventCb
+from handlers.event_types.guess_type import GuessType
 from handlers.guess import lifecycle as guess
-from services import group_registry
+from services import group_registry, guess_service
 from utils import cooldown, static_reply
 
 
@@ -100,6 +102,23 @@ async def test_sound_quest_uses_its_own_kind(session):
 
     _text, kwargs = msg.answers[0]
     assert any("start=sound_" in u for u in _urls(kwargs["reply_markup"]))
+
+
+@pytest.mark.parametrize("kind,command", [
+    ("guess", guess.cmd_guess_the_game), ("sound", guess.cmd_sound_quest),
+])
+async def test_public_views_hide_overdue_round_and_keep_the_new_one(session, kind, command):
+    expired = _round(kind=kind, status="running", title="Expired")
+    expired.closes_at = guess_service.now() - timedelta(seconds=1)
+    active = _round(kind=kind, status="running", title="Active")
+    session.add_all((expired, active))
+    await session.commit()
+
+    msg = _FakeMsg(uid=5, bot=_FakeBot())
+    await command(msg, session)
+    _, kwargs = msg.answers[0]
+    assert _urls(kwargs["reply_markup"]) == [f"https://t.me/testbot?start={kind}_{active.id}"]
+    assert [event.item_id for event in await GuessType(kind).discover_open(session)] == [active.id]
 
 
 async def test_admin_gets_the_management_list(session, monkeypatch):

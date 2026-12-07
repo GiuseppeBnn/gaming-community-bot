@@ -264,8 +264,31 @@ class TestTheAutoClose:
         await lc.open_round(_Bot(), session, round_.id)
 
         task = (await self._pending(session, round_.id))[0]
-        delay = (task.run_at - gs.now()).total_seconds()
-        assert 590 <= delay <= 610
+        assert task.run_at == round_.started_at + timedelta(seconds=600)
+
+    @pytest.mark.parametrize("kind", ["guess", "sound"])
+    async def test_due_task_closes_and_pays_without_manual_intervention(
+        self, session, round_, user_factory, monkeypatch, kind,
+    ):
+        from handlers import schedule
+        from handlers.event_types.guess_type import GuessType
+
+        round_.kind = kind
+        round_.media_kind = "audio" if kind == "sound" else "photo"
+        round_.round_duration_seconds = 600
+        await session.flush()
+        bot = _Bot()
+        assert (await lc.open_round(bot, session, round_.id))[0]
+        await _solve(session, round_, 7, user_factory)
+        task = (await self._pending(session, round_.id))[0]
+        await session.commit()
+        monkeypatch.setattr(gs, "now", lambda: task.run_at)
+        monkeypatch.setattr(schedule.event_types, "get", lambda key: GuessType(key))
+        await schedule._run_due_task(bot, session, task)
+        assert task.status == "done"
+        assert await _status(session, round_.id) == "finished"
+        assert await _coins(session, 7) == 100
+        assert len(bot.messages) == 2  # Start and one result.
 
     async def test_the_announcement_says_when_the_round_closes(self, session, round_):
         """A deadline nobody is told about is a deadline that ambushes people."""

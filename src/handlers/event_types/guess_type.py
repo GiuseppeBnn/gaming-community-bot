@@ -88,7 +88,7 @@ class GuessType:
         self.create_label = spec.create_label
 
     async def discover_open(self, db_session: AsyncSession) -> list[PublicEvent]:
-        rounds = await guess_service.list_manageable(db_session, self.kind)
+        rounds = await guess_service.list_playable(db_session, self.kind)
         return [
             PublicEvent(
                 key=self.key, item_id=round_.id, title=round_.title,
@@ -96,7 +96,7 @@ class GuessType:
                 emoji=kind_of(self.kind).emoji,
                 deep_link_payload=f"{self.kind}_{round_.id}",
             )
-            for round_ in rounds if round_.status == "running"
+            for round_ in rounds
         ]
 
     async def describe_scheduled(

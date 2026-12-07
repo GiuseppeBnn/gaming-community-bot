@@ -21,6 +21,11 @@ DELIVERY_SECONDS = 60
 EXPIRY_GRACE_SECONDS = 3
 
 
+def fallback_expiry_at(expires_at: datetime) -> datetime:
+    """Give Telegram's queued PollAnswer the same grace on resume and on schedule."""
+    return expires_at + timedelta(seconds=EXPIRY_GRACE_SECONDS)
+
+
 @dataclass(frozen=True)
 class Delivery:
     quiz_id: int
@@ -141,7 +146,7 @@ async def publish(
         await schedule_service.schedule_task(
             session,
             "quiz",
-            expires_at + timedelta(seconds=EXPIRY_GRACE_SECONDS),
+            fallback_expiry_at(expires_at),
             created_by_tg_id=0,
             group_id=group_registry.get_group_id() or None,
             ref_id=delivery.quiz_id,

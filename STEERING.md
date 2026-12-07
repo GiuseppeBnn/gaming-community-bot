@@ -1508,6 +1508,8 @@ avviso di tastiera superata, mai un ingresso al recorder. Il riepilogo conferma 
   fa avanzare subito; con voti attende il `PollAnswer` autenticato. `ScheduledTask(quiz, action=expire,
   internal=True, poll_token)` recupera la scadenza dopo 3s di grace + intervallo scheduler in caso
   di update perso/restart. Nessuna task asyncio per domanda; timer visibile gestito da Telegram.
+  Riaprire il quiz in quei 3s mostra che il poll è chiuso ma aspetta l'esito: non
+  può registrare un timeout prima del task e scartare un voto già in viaggio.
   I voti non hanno timestamp del tap: il tempo è misurato alla ricezione, bounded al limite;
   un update oltre la grace può perdere la gara col timeout. Mai dedurre correttezza dai soli conteggi.
 - Reset/delete cancellano esplicitamente le delivery (anche SQLite). Token diversi impediscono
@@ -1668,11 +1670,13 @@ della chiave unica `(round, user, attempt_no)`. Il budget è la differenza.
   senza toccare sessione, tentativi o timer nel DB e senza scartare altre FSM admin.
   Rientrare controlla subito la scadenza, con confine `now >= deadline`.
   Un vecchio «Esci» risponde anche fuori stato ma non cancella una nuova FSM.
-- **La scadenza è stateless**: `started_at + time_limit_seconds`, calcolata a ogni invio.
-  Niente task asyncio, niente mappa in memoria, sopravvive al restart — e rientrare **non**
-  azzera l'orologio (sarebbe un timer infinito). Il quiz ha bisogno dei timer perché il suo
-  orologio è per domanda; qui è per sessione. Al giocatore la scadenza si comunica come orario
-  assoluto, così nessuno aspetta un «tempo scaduto!» che nessun timer manderebbe.
+- **Al giocatore vale la prima scadenza** fra orologio personale
+  (`session.started_at + time_limit_seconds`) e chiusura del round (`closes_at`
+  oppure `round.started_at + round_duration_seconds`). Entrambi gli orologi
+  sono derivati da dati persistenti: rientrare non li azzera. Comandi pubblici,
+  inline, ingresso e risposte rispettano la chiusura anche se il task non è ancora
+  passato; solo il flusso di chiusura pubblica il risultato e assegna i premi.
+  La scadenza si mostra come orario assoluto, non come conto alla rovescia.
 - I suggerimenti stanno in JSON (`hints_json`), come `QuizQuestion.options_json`: piccoli,
   sempre letti insieme, mai interrogati da soli. Una soglia sopra il limite tentativi viene
   **rifiutata in creazione**: sarebbe un suggerimento che nessuno vede.

@@ -1,11 +1,8 @@
 """Playing a round in private: one medium, N attempts, a free-text answer.
 
-There is no timer task and no in-memory state. The deadline is
-``session.started_at + round.time_limit_seconds``, derived and checked at every
-submission, so it survives a restart and re-entering cannot reset it. The quiz
-needs asyncio timers because its clock is per question; here it is per session,
-and the simpler shape is the safer one. The player is told the deadline as a wall
-clock time up front, so nobody waits for a "time's up!" that no timer will send.
+The answer window ends at the earlier of the player's personal deadline and
+the round's scheduled close. Both are derived from persisted times, so
+re-entering cannot reset them and a delayed scheduler cannot allow late play.
 
 **The guard order below is load-bearing**: command → cooldown → already solved →
 deadline → attempts → judge. A command (``/start`` from re-tapping «avvia»), a
@@ -36,6 +33,7 @@ from handlers.callbacks import GuessPlayCb
 from handlers.guess._shared import kind_of, log, router, send_media
 
 _ANSWER_BUCKET = "guess_answer"
+_EXPIRED_ENTRY = "⏱️ <b>Tempo scaduto</b> per questo round. Puoi giocare alle altre attività."
 
 #: Telegram clears a chat action after ~5s, and aiogram's default refresh is
 #: exactly 5.0 — the two racing produce a visible flicker on a slow verdict.
@@ -84,7 +82,9 @@ async def _reply(
         await state.update_data(kb_message_id=sent.message_id)
 
 
-async def leave_answering(message: Message, state: FSMContext) -> None:
+async def leave_answering(
+    message: Message, state: FSMContext, *, round_id: int | None = None,
+) -> None:
     """Release only the personal answer mode, preserving the persistent session.
 
     Used by /start navigation too: other FSMs (especially admin creation) must
@@ -93,6 +93,8 @@ async def leave_answering(message: Message, state: FSMContext) -> None:
     if await state.get_state() != GuessPlayStates.answering.state:
         return
     data = await state.get_data()
+    if round_id is not None and data.get("round_id") != round_id:
+        return  # An old «Riprendi» cannot eject the player from another round.
     previous = data.get("kb_message_id")
     await state.clear()
     if previous:
@@ -178,6 +180,13 @@ async def start_guess_session(
         )
         return
 
+    closes_at = guess_service.deadline(round_)
+    if closes_at is not None and guess_service.now() >= closes_at:
+        await db_session.rollback()
+        await leave_answering(message, state, round_id=round_id)
+        await message.answer(_EXPIRED_ENTRY)
+        return
+
     player_id = user_id if user_id is not None else message.from_user.id
     sess = await guess_service.start_or_resume(db_session, round_id, player_id)
     await db_session.commit()
@@ -192,8 +201,8 @@ async def start_guess_session(
 
     expires = guess_service.deadline(round_, sess)
     if expires is not None and guess_service.now() >= expires:
-        await leave_answering(message, state)
-        await message.answer("⏱️ <b>Tempo scaduto</b> per questo round. Puoi giocare alle altre attività.")
+        await leave_answering(message, state, round_id=round_id)
+        await message.answer(_EXPIRED_ENTRY)
         return
 
     left = await guess_service.attempts_left(db_session, round_, player_id)

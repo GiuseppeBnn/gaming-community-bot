@@ -19,7 +19,6 @@ the podium, when it can no longer spoil anything.
 
 from __future__ import annotations
 
-from datetime import timedelta
 
 from aiogram.filters.command import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -131,11 +130,8 @@ async def _schedule_auto_close(db_session: AsyncSession, round_) -> None:
     remembered it: players sat in rounds that were over for them and never closed
     for anyone.
     """
-    if round_.closes_at is not None:
-        run_at = round_.closes_at
-    elif round_.round_duration_seconds > 0:
-        run_at = guess_service.now() + timedelta(seconds=round_.round_duration_seconds)
-    else:
+    run_at = guess_service.deadline(round_)
+    if run_at is None:
         return  # closed by hand, on purpose
     await schedule_service.schedule_task(
         db_session,
@@ -256,10 +252,7 @@ async def _show_play_view(message: Message, db_session: AsyncSession, kind: str)
     spec = kind_of(kind)
     if not await cooldown.ready(message, kind, settings.command_cooldown_seconds):
         return
-    running = [
-        r for r in await guess_service.list_manageable(db_session, kind)
-        if r.status == "running"
-    ]
+    running = await guess_service.list_playable(db_session, kind)
     if not running:
         await reply_static(
             message,
