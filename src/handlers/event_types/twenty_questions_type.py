@@ -129,19 +129,10 @@ class TwentyQuestionsType:
         await start_creation(message, state, creator_id)
 
     def _start_hook(self, bot, session: AsyncSession, item_id: int) -> PostCommitHook:
-        """Re-read the durable v2 view before publishing its initial/recovery card."""
+        """Publish the initial/recovery card from the committed v2 state."""
         async def publish() -> None:
-            try:
-                view = await ai_game_service.get_game_view(session, item_id)
-                # The read itself opens a transaction. Close it before Telegram.
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-            if view is None or view.status != "running":
-                raise RuntimeError(f"20 domande #{item_id} non piu' pubblicabile")
             from handlers.twenty_questions import refresh_group_card
-            await refresh_group_card(bot, session, view, strict=True)
+            await refresh_group_card(bot, session, item_id, strict=True)
         return publish
 
     def _terminal_hook(self, bot, session: AsyncSession, result) -> PostCommitHook:

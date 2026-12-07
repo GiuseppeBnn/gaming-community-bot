@@ -11,12 +11,12 @@ from weakref import WeakValueDictionary
 from aiogram import Bot, F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters.command import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.deep_linking import create_start_link
-from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
@@ -38,6 +38,7 @@ from services.ai_game_types import (
     TerminalResult,
     TurnOutcome,
     TurnRejectReason,
+    TurnResult,
 )
 from services.ai_game_service import GameSnapshot
 from services.structured_ai import OpenRouterStructuredProvider, StructuredAIError
@@ -444,7 +445,7 @@ async def show_game_status(
         )
         return
     if view.anchor_message_id is None:
-        await refresh_group_card(message.bot, db_session, view)
+        await refresh_group_card(message.bot, db_session, view.session_id)
     await _send_game_reply(
         message, db_session, session_id=view.session_id,
         text=render_personal_status(view, quota, now=_presentation_now()),
@@ -651,6 +652,8 @@ async def _publish_rendered_card(
             )
             return
         except Exception as exc:  # noqa: BLE001 — Telegram can reject a stale/deleted card
+            if isinstance(exc, TelegramBadRequest) and "message is not modified" in exc.message.lower():
+                return  # Telegram already has this exact card; do not move the anchor.
             log.warning(
                 "Card 20 domande not editable session=%s error=%s",
                 session_id,
@@ -686,39 +689,37 @@ async def _publish_rendered_card(
 async def refresh_group_card(
     bot: Bot,
     db_session: AsyncSession,
-    view: GameView | GameSnapshot,
+    game: int | GameSnapshot,
     *,
     strict: bool = False,
 ) -> None:
     """Refresh a v2 live card while retaining the isolated v1 event adapter."""
-    if isinstance(view, GameSnapshot):
-        await _refresh_legacy_group_card(bot, db_session, view)
+    if isinstance(game, GameSnapshot):
+        await _refresh_legacy_group_card(bot, db_session, game)
         return
-    async with _card_publish_lock(view.session_id):
+    async with _card_publish_lock(game):
         try:
-            current = await ai_game_service.get_game_view(db_session, view.session_id)
+            current = await ai_game_service.get_game_view(db_session, game)
             # A read starts a transaction too; close it before Telegram I/O.
             await db_session.commit()
         except Exception as exc:  # noqa: BLE001 — refresh remains post-commit best effort
             await db_session.rollback()
             log.warning(
                 "Card 20 domande reread failed session=%s error=%s",
-                view.session_id,
+                game,
                 type(exc).__name__,
             )
             if strict:
                 raise CardPublicationError("rilettura della card fallita") from exc
             return
         if current is None:
-            log.warning("Card 20 domande skipped after missing view session=%s", view.session_id)
+            log.warning("Card 20 domande skipped after missing view session=%s", game)
             if strict:
-                await db_session.rollback()
                 raise CardPublicationError("stato della card non disponibile")
             return
         if current.status != "running":
-            log.info("Card 20 domande skipped for terminal session=%s", view.session_id)
+            log.info("Card 20 domande skipped for terminal session=%s", game)
             if strict:
-                await db_session.rollback()
                 raise CardPublicationError("stato della card non pubblicabile")
             return
         await _publish_rendered_card(
@@ -1012,37 +1013,19 @@ async def _play_turn_v2(
     try:
         routed = await ai_game_service.classify_question(started.claim)
     except StructuredAIError:
-        failed = await ai_game_service.abandon_claim(
+        completed = await ai_game_service.abandon_claim(
             db_session,
             claim=started.claim,
             reason=TurnRejectReason.providers_unavailable,
         )
-        await _commit_or_rollback(db_session)
-        await _send_game_reply(
-            message, db_session, session_id=session_id, text=render_personal_turn(failed),
+    else:
+        completed = await ai_game_service.complete_question(
+            db_session,
+            claim=started.claim,
+            verdict=routed.value,
         )
-        return
-
-    completed = await ai_game_service.complete_question(
-        db_session,
-        claim=started.claim,
-        verdict=routed.value,
-    )
     await _commit_or_rollback(db_session)
-    await _send_game_reply(
-        message, db_session, session_id=session_id, text=render_personal_turn(completed),
-    )
-    if completed.terminal is not None:
-        await publish_terminal(message.bot, db_session, completed.terminal)
-    elif completed.outcome is TurnOutcome.recorded:
-        latest = await ai_game_service.get_game_view(db_session, completed.session_id)
-        # Reading the presenter DTO opens an implicit transaction too. Close it
-        # before the Telegram refresh; a missing row remains a best-effort no-op.
-        await _commit_or_rollback(db_session)
-        if latest is None:
-            log.warning("Card 20 domande skipped after missing view session=%s", completed.session_id)
-        else:
-            await refresh_group_card(message.bot, db_session, latest)
+    await _publish_turn_result(message, db_session, completed)
 
 
 async def _play_v2_guess(
@@ -1070,18 +1053,18 @@ async def _play_v2_guess(
             verdict = None
         result = await ai_game_service.complete_guess(db_session, claim=claim, verdict=verdict)
         await _commit_or_rollback(db_session)
+    await _publish_turn_result(message, db_session, result)
+
+
+async def _publish_turn_result(message: Message, db_session: AsyncSession, result: TurnResult) -> None:
+    """Publish a committed outcome, using one fresh read under the card lock."""
     await _send_game_reply(
-        message, db_session, session_id=session_id, text=render_personal_turn(result),
+        message, db_session, session_id=result.session_id, text=render_personal_turn(result),
     )
     if result.terminal is not None:
         await publish_terminal(message.bot, db_session, result.terminal)
     elif result.outcome is TurnOutcome.recorded:
-        latest = await ai_game_service.get_game_view(db_session, result.session_id)
-        await _commit_or_rollback(db_session)
-        if latest is None:
-            log.warning("Card 20 domande skipped after missing view session=%s", result.session_id)
-        else:
-            await refresh_group_card(message.bot, db_session, latest)
+        await refresh_group_card(message.bot, db_session, result.session_id)
 
 
 async def _play_turn_v1(

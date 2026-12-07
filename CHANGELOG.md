@@ -6,8 +6,13 @@ Modifiche rilevanti al bot. Formato ispirato a
 ## [Unreleased]
 
 - Aldu’s Game: la card del gruppo resta sull’ultima pagina; lo storico si sfoglia in privato senza interrompere Guess the Game o Sound Quest.
+- Telefono senza fili: il finale mostra prima e dopo affiancati. **Com’è successo?**
+  apre la catena in privato senza spostare la card del gruppo né spendere crediti AI.
 
 ### Manutenzione
+- **Pubblicazione delle card di gioco** — Aldu’s Game rilegge una sola volta la
+  vista per ogni aggiornamento live e non ripubblica una card già identica.
+  La lettura privata del Telefono senza fili non ripubblica il finale né l’annuncio.
 - **Riduzione della complessità senza cambi funzionali** — navigazione `/start`
   suddivisa per responsabilità con whitelist e gate admin condiviso; validazione
   JSON AI separata per tipo, struttura e ricorsione; requisiti dei trofei senza

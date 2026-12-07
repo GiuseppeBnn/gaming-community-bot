@@ -117,9 +117,8 @@ async def test_two_readers_keep_their_pages_while_the_group_card_updates(session
         input_text="Nuovo turno del gruppo", output_json='{"verdetto":"no"}',
     ))
     await session.commit()
-    live = await game.get_game_view(session, session_id)
     group_bot = _dm().bot
-    await ui.refresh_group_card(group_bot, session, live)
+    await ui.refresh_group_card(group_bot, session, session_id)
     group_edit = group_bot.edit_message_text.call_args.kwargs
     assert group_edit["chat_id"] == -1001 and group_edit["message_id"] == 77
     assert "Nuovo turno del gruppo" in group_edit["text"]

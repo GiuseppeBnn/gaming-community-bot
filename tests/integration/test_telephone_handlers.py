@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import EditMessageText
+from aiogram.filters.command import CommandObject
+from aiogram.methods import EditMessageMedia, EditMessageText, SendPhoto
+from aiogram.types import BufferedInputFile, Chat, Message as TelegramMessage, PhotoSize
 import pytest
 from sqlalchemy import select
 
 from database.models import TelephoneVisit
-from handlers import telephone as ui
+from handlers import common, telephone as ui
 from handlers.callbacks import TelephoneCb
 from services import telephone_service as game
 
@@ -33,8 +36,10 @@ class Bot:
             raise RuntimeError("test")
         return SimpleNamespace(status=self.member, is_member=True)
 
-    async def get_me(self):
+    async def me(self):
         self._network()
+        if self.failure == "username":
+            raise RuntimeError("test")
         return SimpleNamespace(username="testbot")
 
     async def send_message(self, chat_id, text, **kw):
@@ -48,21 +53,39 @@ class Bot:
 
     async def send_photo(self, chat_id, photo, **kw):
         self._network()
+        if self.failure == "missing":
+            raise TelegramBadRequest(method=SendPhoto(chat_id=chat_id, photo=photo), message="missing")
         if self.failure == "photo":
             raise RuntimeError("test")
-        return await self.send_message(chat_id, kw.get("caption", ""), photo=photo, **kw)
+        return await self.send_message(chat_id, kw.get("caption"), photo=photo, **kw)
 
     async def edit_message_text(self, **kw):
         self._network()
         self.edits.append(kw)
         if self.failure == "edit":
             raise TelegramBadRequest(method=EditMessageText(text="test"), message="no permission")
+        if self.failure == "no-text":
+            raise TelegramBadRequest(
+                method=EditMessageText(text="test"), message="there is no text in the message to edit",
+            )
         if self.failure == "same":
             raise TelegramBadRequest(
                 method=EditMessageText(text="test"), message="message is not modified"
             )
 
     async def edit_message_media(self, **kw):
+        self._network()
+        self.edits.append(kw)
+        uploaded = isinstance(kw["media"].media, BufferedInputFile)
+        if (uploaded and self.failure == "upload") or self.failure in {"missing", "no-text"}:
+            raise TelegramBadRequest(method=EditMessageMedia(media=kw["media"]), message="missing")
+        return TelegramMessage(
+            message_id=kw["message_id"], date=datetime.now(timezone.utc),
+            chat=Chat(id=kw["chat_id"], type="private" if kw["chat_id"] > 0 else "supergroup"),
+            photo=[PhotoSize(file_id="collage", file_unique_id="unique", width=1360, height=800)],
+        )
+
+    async def edit_message_caption(self, **kw):
         self._network()
         self.edits.append(kw)
 
@@ -79,6 +102,9 @@ class Message:
     async def answer(self, text, **kw):
         return await self.bot.send_message(self.chat.id, text, **kw)
 
+    async def answer_photo(self, photo, **kw):
+        return await self.bot.send_photo(self.chat.id, photo, **kw)
+
     async def edit_text(self, text, **kw):
         return await self.answer(text, **kw)
 
@@ -90,6 +116,7 @@ def setup(monkeypatch, session):
     monkeypatch.setattr(ui.group_registry, "get_group_id", lambda: GROUP)
     generator = AsyncMock(return_value=b"test-image")
     monkeypatch.setattr(ui.image_service, "generate", generator)
+    monkeypatch.setattr(ui.telephone_comparison, "build", AsyncMock(return_value=b"test-collage"))
     bot = Bot()
     bot.db = session
     return (
@@ -114,7 +141,19 @@ async def prompt_id(session, game_id, user):
     )
 
 
-async def test_complete_private_relay_and_public_gallery(session, setup):
+def reader_callback(bot, game_id, user, message_id, kb, step):
+    data = TelephoneCb(action="read", game_id=game_id, stage=step)
+    message = TelegramMessage(
+        chat=Chat(id=user, type="private"), message_id=message_id,
+        date=datetime.now(timezone.utc), reply_markup=kb,
+    )
+    return SimpleNamespace(
+        message=message, bot=bot, from_user=SimpleNamespace(id=user),
+        data=data.pack(), answer=AsyncMock(),
+    ), data
+
+
+async def test_complete_private_relay_and_independent_readers(session, setup):
     bot, state, generator = setup
     game_id = await running(session)
     for user in range(10, 14):
@@ -128,33 +167,36 @@ async def test_complete_private_relay_and_public_gallery(session, setup):
     assert sum(chat == GROUP for chat, _, _ in bot.sent) == 2  # one card + one final notification
     assert "media" in bot.edits[-1]
     assert "scene 10" in bot.edits[-1]["media"].caption
-    assert bot.edits[-1]["media"].media == view.stages[-1].file_id
+    assert isinstance(bot.edits[-1]["media"].media, BufferedInputFile)
+    assert view.comparison_file_id == "collage"
+    button = bot.edits[-1]["reply_markup"].inline_keyboard[0][0]
+    assert button.text == "🔎 Com’è successo?"
+    assert button.url == f"https://t.me/testbot?start=telr_{game_id}"
     # Every author still receives their generated picture in private.
     assert sum("photo" in kw for _, _, kw in bot.sent) == 7  # 4 results + 3 incoming clues
-    callback = SimpleNamespace(
-        message=SimpleNamespace(chat=SimpleNamespace(id=GROUP), message_id=view.anchor),
-        bot=bot,
-        answer=AsyncMock(),
-    )
-    await ui.gallery(callback, TelephoneCb(action="view", game_id=game_id, stage=4), session)
-    assert "4/4" in bot.edits[-1]["media"].caption
-    await ui.gallery(callback, TelephoneCb(action="view", game_id=game_id, stage=2), session)
-    assert len(bot.edits[-1]["reply_markup"].inline_keyboard[0]) == 2
-    assert len(bot.edits[-1]["reply_markup"].inline_keyboard[1]) == 1
-    await ui.gallery(callback, TelephoneCb(action="view", game_id=game_id, stage=1), session)
-    assert "&lt;10&gt;" in bot.edits[-1]["media"].caption
-    for number in (1, 4):
-        await ui.gallery(
-            callback, TelephoneCb(action="compare", game_id=game_id, stage=number), session
+    group_edits = len(bot.edits)
+    for user, step in ((30, 2), (31, 4)):
+        await ui.open_reveal(Message(bot, user), session, f"telr_{game_id}")
+        chat_id, caption, opts = bot.sent[-1]
+        assert chat_id == user and opts["protect_content"]
+        assert "Passaggio 1/4" in caption and "User &lt;10&gt;" in caption
+        assert opts["photo"] == view.stages[0].file_id
+        cb, data = reader_callback(
+            bot, game_id, user, len(bot.sent), opts["reply_markup"], step,
         )
-        assert bot.edits[-1]["media"].media == view.stages[number - 1].file_id
-        assert "scene 10" in bot.edits[-1]["media"].caption
-        assert "scene 13" not in bot.edits[-1]["media"].caption
-    await ui.gallery(callback, TelephoneCb(action="compare", game_id=game_id, stage=2), session)
-    assert "non disponibile" in callback.answer.call_args.args[0]
-    assert generator.await_count == 4  # comparison/gallery never generate
-    await ui.gallery(callback, TelephoneCb(action="view", game_id=game_id, stage=99), session)
-    assert "non disponibile" in callback.answer.call_args.args[0]
+        await ui.browse_reveal(cb, data, session)
+        cb.answer.assert_awaited_once_with()
+        assert bot.edits[-1]["media"].media == view.stages[step - 1].file_id
+        assert f"Passaggio {step}/4" in bot.edits[-1]["media"].caption
+    assert [edit["chat_id"] for edit in bot.edits[group_edits:]] == [30, 31]
+    assert generator.await_count == 4
+    ui.telephone_comparison.build.assert_awaited_once_with(
+        bot, view.stages[0].file_id, view.stages[-1].file_id,
+    )
+    await ui.publish_card(bot, session, game_id)  # fresh view, as after restart
+    assert bot.edits[-1]["media"].media == "collage"
+    assert ui.telephone_comparison.build.await_count == 1
+    assert sum(chat == GROUP for chat, _, _ in bot.sent) == 2
 
 
 async def test_creation_is_admin_entry_and_disabled_mode_is_silent(session, setup, monkeypatch):
@@ -297,24 +339,33 @@ async def test_publisher_noops_and_errors_are_bounded(session, setup):
     assert "senza immagini" in bot.edits[-1]["text"]
 
 
-@pytest.mark.parametrize("stage_count", [1, 2])
-async def test_partial_reveal_recovers_when_initial_card_was_not_sent(session, setup, stage_count):
-    bot, _, _ = setup
-    game_id = await running(session)
+async def finish_with_stages(session, game_id, stage_count):
     for number in range(1, stage_count + 1):
-        c, _ = await game.claim(session, game_id, number + 10, "user", GROUP)
+        c, _ = await game.claim(session, game_id, number + 10, "<user>", GROUP)
         await game.delivered(session, c, number)
-        await game.begin_generation(session, c, "a scene")
+        await game.begin_generation(session, c, '<a scene & "quote">')
         await game.complete(session, c, f"file-{number}")
     await game.finish(session, game_id, "image_error")
     await session.commit()
+
+
+@pytest.mark.parametrize("stage_count", [1, 2, 3])
+async def test_partial_reveal_recovers_when_initial_card_was_not_sent(session, setup, stage_count):
+    bot, _, _ = setup
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, stage_count)
     await ui.publish_card(bot, session, game_id)
-    assert "catena raccolta" in bot.edits[-1]["media"].caption
-    assert bot.edits[-1]["media"].media == f"file-{stage_count}"
+    edit = bot.edits[-1]
+    assert "catena raccolta" in edit["media"].caption
+    assert "scena di partenza" in edit["media"].caption
+    assert '&lt;a scene &amp; &quot;quote&quot;&gt;' in edit["media"].caption
+    assert edit["reply_markup"].inline_keyboard[0][0].url.endswith(f"?start=telr_{game_id}")
     if stage_count == 1:
-        assert not bot.edits[-1]["reply_markup"].inline_keyboard
+        assert edit["media"].media == "file-1"
+        ui.telephone_comparison.build.assert_not_awaited()
     else:
-        assert "scena di partenza" in bot.edits[-1]["media"].caption
+        assert isinstance(edit["media"].media, BufferedInputFile)
+        ui.telephone_comparison.build.assert_awaited_once_with(bot, "file-1", f"file-{stage_count}")
     assert (await game.get_view(session, game_id)).anchor is not None
 
 
@@ -344,25 +395,43 @@ async def test_comparison_rejects_foreign_anchor_and_running_game(session, setup
     generator.assert_not_awaited()
 
 
-def test_comparison_escapes_prompt_and_buttons_preserve_navigation():
-    view = SimpleNamespace(
-        id=42, reason="completed",
-        stages=(
-            game.Stage(1, '<b>scene & "one"</b>', "file-1", "author"),
-            game.Stage(2, "second", "file-2", "author"),
-        ),
-    )
-    for number in (1, 2):
-        media, kb = ui._gallery(view, number, comparison=True)
-        assert '&lt;b&gt;scene &amp; &quot;one&quot;&lt;/b&gt;' in media.caption
-        assert media.media == f"file-{number}"
-        switch = TelephoneCb.unpack(kb.inline_keyboard[0][0].callback_data)
-        assert switch.action == "compare" and switch.stage == 3 - number
-        chain = TelephoneCb.unpack(kb.inline_keyboard[1][0].callback_data)
-        assert chain.action == "view" and chain.stage == 1
-    media, kb = ui._gallery(view, 2)
-    assert [len(row) for row in kb.inline_keyboard] == [1, 1]
-    assert TelephoneCb.unpack(kb.inline_keyboard[-1][0].callback_data).action == "compare"
+@pytest.mark.parametrize("failure", ["download", "upload", "interrupted"])
+async def test_collage_failure_or_restart_keeps_last_photo_without_recomposing(session, setup, failure):
+    bot, _, generator = setup
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, 2)
+    if failure == "download":
+        ui.telephone_comparison.build.side_effect = ValueError("unavailable")
+    elif failure == "upload":
+        bot.failure = "upload"
+    else:
+        # Snapshot after a crash between reserving the attempt and uploading its result.
+        assert await game.claim_comparison(session, game_id)
+        await session.commit()
+    await ui.publish_card(bot, session, game_id)
+    assert bot.edits[-1]["media"].media == "file-2"
+    assert bot.edits[-1]["reply_markup"].inline_keyboard[0][0].url.endswith(f"?start=telr_{game_id}")
+    assert (await game.get_view(session, game_id)).comparison_file_id == ""
+    await ui.publish_card(bot, session, game_id)
+    assert ui.telephone_comparison.build.await_count == (0 if failure == "interrupted" else 1)
+    assert sum(chat == GROUP for chat, _, _ in bot.sent) == 2
+    generator.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["missing", "no-text", "username"])
+async def test_final_reader_remains_reachable_if_last_photo_or_identity_fails(session, setup, failure):
+    bot, _, _ = setup
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, 1)
+    bot.failure = failure
+    await ui.publish_card(bot, session, game_id)
+    edit = bot.edits[-1]
+    if failure == "username":
+        assert edit["reply_markup"] is None
+        assert f"/start telr_{game_id}" in edit["media"].caption
+    else:
+        assert "Ultima immagine non disponibile." in edit["text" if failure == "missing" else "caption"]
+        assert edit["reply_markup"].inline_keyboard[0][0].url.endswith(f"?start=telr_{game_id}")
 
 
 async def test_idempotent_edit_still_emits_one_pending_final_notification(session, setup):
@@ -376,6 +445,148 @@ async def test_idempotent_edit_still_emits_one_pending_final_notification(sessio
     await ui.publish_card(bot, session, game_id)
     assert sum(chat == GROUP for chat, _, _ in bot.sent) == 2
     assert (await game.get_view(session, game_id)).announced
+
+
+@pytest.mark.parametrize("action,step,failure", [
+    ("view", 1, None), ("compare", 2, None), ("compare", 1, "username"), ("view", 99, None),
+])
+async def test_legacy_gallery_never_edits_or_claims_a_pending_announcement(
+    session, setup, monkeypatch, action, step, failure,
+):
+    bot, _, generator = setup
+    game_id = await running(session)
+    await ui.publish_card(bot, session, game_id)
+    await finish_with_stages(session, game_id, 2)
+    read_view = game.get_view
+    read = AsyncMock(wraps=read_view)
+    monkeypatch.setattr(game, "get_view", read)
+    bot.failure = failure
+    callback = SimpleNamespace(
+        message=SimpleNamespace(chat=SimpleNamespace(id=GROUP), message_id=1),
+        bot=bot, answer=AsyncMock(),
+    )
+    await ui.gallery(callback, TelephoneCb(action=action, game_id=game_id, stage=step), session)
+    if step == 99:
+        callback.answer.assert_awaited_once_with("Link non disponibile.")
+        read.assert_not_awaited()
+    else:
+        read.assert_awaited_once_with(session, game_id)
+        if failure:
+            callback.answer.assert_awaited_once_with(f"In privato: /start telr_{game_id}", show_alert=True)
+        else:
+            callback.answer.assert_awaited_once_with(url=f"https://t.me/testbot?start=telr_{game_id}")
+    assert not bot.edits
+    assert len(bot.sent) == 1  # The original invite; claim/send belongs to the publisher.
+    assert not (await read_view(session, game_id)).announced
+    ui.telephone_comparison.build.assert_not_awaited()
+    generator.assert_not_awaited()
+
+
+async def test_reveal_link_preserves_active_sound_quest(session, setup, monkeypatch, user_factory):
+    from handlers.guess import play
+
+    bot, state, generator = setup
+    await user_factory(10, onboarding_completed=True)
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, 1)
+    await ui.publish_card(bot, session, game_id)
+    leave = AsyncMock()
+    welcome = AsyncMock()
+    monkeypatch.setattr(play, "leave_answering", leave)
+    monkeypatch.setattr(common, "_ensure_welcome_trophy", welcome)
+    await common.cmd_start(
+        Message(bot), CommandObject(command="start", args=f"telr_{game_id}"), state, session,
+    )
+    leave.assert_not_awaited()
+    welcome.assert_not_awaited()
+    state.get_state.assert_not_awaited()
+    assert bot.sent[-1][0] == 10 and bot.sent[-1][2]["photo"] == "file-1"
+    assert bot.sent[-1][2]["reply_markup"] is None
+    assert not session.in_transaction()
+    generator.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reason", [
+    "running", "other-group", "no-anchor", "outsider", "lookup-error", "invalid-id", "public",
+])
+async def test_reader_refuses_unpublished_or_unverified_access(session, setup, monkeypatch, reason):
+    bot, _, _ = setup
+    game_id = await running(session)
+    if reason != "running":
+        await finish_with_stages(session, game_id, 1)
+    if reason != "no-anchor":
+        await game.set_anchor(session, game_id, 100)
+        await session.commit()
+    if reason == "other-group":
+        monkeypatch.setattr(ui.group_registry, "get_group_id", lambda: GROUP - 1)
+    elif reason == "outsider":
+        bot.member = "left"
+    elif reason == "lookup-error":
+        bot.failure = "member"
+    payload = "telr_2147483648" if reason == "invalid-id" else f"telr_{game_id}"
+    message = Message(bot, chat_type="group" if reason == "public" else "private")
+    await ui.open_reveal(message, session, payload)
+    assert [t for _, t, _ in bot.sent] == ([] if reason == "public" else ["Link non disponibile."])
+    assert not session.in_transaction()
+
+
+@pytest.mark.parametrize("failure", ["different-reader", "forged", "left", "missing", "same"])
+async def test_private_navigation_stays_in_its_chat_on_bad_or_duplicate_tap(
+    session, setup, monkeypatch, failure,
+):
+    bot, _, _ = setup
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, 2)
+    await game.set_anchor(session, game_id, 100)
+    await session.commit()
+    await ui.open_reveal(Message(bot), session, f"telr_{game_id}")
+    kb = bot.sent[-1][2]["reply_markup"]
+    callback, data = reader_callback(bot, game_id, 10, 1, kb, 2)
+    if failure == "different-reader":
+        callback.from_user.id = 42
+    elif failure == "forged":
+        callback.data = "tel:read:999:2"
+    elif failure == "left":
+        bot.member = "left"
+    elif failure == "missing":
+        bot.failure = "missing"
+    else:
+        edit = AsyncMock(side_effect=TelegramBadRequest(
+            method=EditMessageMedia(media=ui._stage_photo(await game.get_view(session, game_id), 2)[0]),
+            message="message is not modified",
+        ))
+        monkeypatch.setattr(bot, "edit_message_media", edit)
+    await ui.browse_reveal(callback, data, session)
+    assert len(bot.sent) == 1
+    if failure == "same":
+        assert edit.await_args.kwargs["chat_id"] == 10
+        callback.answer.assert_awaited_once_with()
+    elif failure == "missing":
+        assert bot.edits[-1]["chat_id"] == 10
+        assert callback.answer.await_args.kwargs["show_alert"]
+    else:
+        assert not bot.edits
+        callback.answer.assert_awaited_once_with("Link non disponibile.")
+    assert not session.in_transaction()
+    ui.telephone_comparison.build.assert_not_awaited()
+
+
+async def test_reader_start_missing_first_photo_retains_direct_access_to_second(session, setup):
+    bot, _, _ = setup
+    game_id = await running(session)
+    await finish_with_stages(session, game_id, 2)
+    await game.set_anchor(session, game_id, 100)
+    await session.commit()
+    bot.failure = "missing"
+    await ui.open_reveal(Message(bot), session, f"telr_{game_id}")
+    _, text, opts = bot.sent[-1]
+    assert "Foto non disponibile." in text
+    assert "&lt;a scene &amp; &quot;quote&quot;&gt;" in text
+    assert "photo" not in opts and opts["protect_content"]
+    bot.failure = None
+    callback, data = reader_callback(bot, game_id, 10, 1, opts["reply_markup"], 2)
+    await ui.browse_reveal(callback, data, session)
+    assert bot.edits[-1]["media"].media == "file-2"
 
 
 def retry_callback(bot, game_id, *, user=10, action="retry"):

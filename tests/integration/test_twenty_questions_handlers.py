@@ -11,6 +11,8 @@ import weakref
 
 import pytest
 from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import EditMessageText
 from sqlalchemy import func, select
 
 from database.models import AIGameSession, ScheduledTask, TwentyQuestionsGame
@@ -557,10 +559,9 @@ class TestPublicSecretGameCommand:
         message = _Message(anchor=None)
         calls = []
 
-        async def refresh(bot, db_session, view, *, strict=False):
+        async def refresh(bot, db_session, game_id, *, strict=False):
             assert not db_session.in_transaction()
-            assert view.revealed_answer is None
-            calls.append((view.session_id, strict))
+            calls.append((game_id, strict))
 
         async def forbidden_start(*args, **kwargs):
             raise AssertionError("public recovery must not start or extend a session")
@@ -760,10 +761,10 @@ class TestV2EventLifecycle:
         assert stored == ("finished", FinishReason.admin_closed.value)
         assert callback.answers == [("⚠️ Stato salvato, ma la card va ripubblicata.", True)]
 
-    async def test_v2_start_commits_before_reread_and_never_passes_snapshot_to_publisher(
+    async def test_v2_start_commits_before_publisher_reads_once(
         self, monkeypatch,
     ):
-        """The initial card is post-commit and takes the v2 GameView-only path."""
+        """The initial card fetches its view only once, after the start commit."""
         events = []
         db_session = _OrderedSession(events)
         snapshot = SimpleNamespace(
@@ -787,21 +788,22 @@ class TestV2EventLifecycle:
             db_session.pending = True
             return _v2_view(anchor=None)
 
-        async def refresh(bot, session, view, *, strict=False):
+        async def send(*args, **kwargs):
             assert not db_session.pending
-            assert isinstance(view, GameView)
-            assert strict
-            events.append("refresh")
+            events.append("send")
+            return _Sent()
 
-        async def sent_before_commit(*args, **kwargs):
-            raise AssertionError("v2 start sent Telegram before its caller commit")
+        async def move(*args, **kwargs):
+            db_session.pending = True
+            events.append("move")
+            return True
 
         monkeypatch.setattr(group_registry, "get_group_id", lambda: -1001)
-        monkeypatch.setattr(group_registry, "send_group_message", sent_before_commit)
+        monkeypatch.setattr(group_registry, "send_group_message", send)
         monkeypatch.setattr(ai_game_service, "get_snapshot", get_snapshot)
         monkeypatch.setattr(ai_game_service, "start", start)
         monkeypatch.setattr(ai_game_service, "get_game_view", get_game_view)
-        monkeypatch.setattr(handler, "refresh_group_card", refresh)
+        monkeypatch.setattr(ai_game_service, "move_anchor_if_current", move)
 
         result = await TwentyQuestionsType().start_now(_Bot(), db_session, 7)
 
@@ -809,7 +811,7 @@ class TestV2EventLifecycle:
         assert events == ["snapshot", "start"]
         await db_session.commit()
         await result.post_commit()
-        assert events == ["snapshot", "start", "commit", "view", "commit", "refresh"]
+        assert events == ["snapshot", "start", "commit", "view", "commit", "send", "move", "commit"]
 
     async def test_v2_null_anchor_recovery_does_not_start_or_schedule_twice(
         self, session, monkeypatch,
@@ -905,9 +907,9 @@ class TestV2EventLifecycle:
         session_id = await _v2_ready(session, monkeypatch, "Sched start")
         calls = []
 
-        async def refresh(bot, db_session, view, *, strict=False):
+        async def refresh(bot, db_session, game_id, *, strict=False):
             assert strict
-            calls.append(("start", view.session_id))
+            calls.append(("start", game_id))
 
         async def publish(bot, db_session, terminal, *, strict=False):
             assert strict
@@ -1138,7 +1140,7 @@ class TestV2PostCommitPresentation:
 
         with pytest.raises(handler.CardPublicationError, match="rilettura"):
             await handler.refresh_group_card(
-                _PublisherBot(events), db_session, _v2_view(), strict=True,
+                _PublisherBot(events), db_session, 7, strict=True,
             )
 
         assert events == ["view", "rollback"]
@@ -1287,14 +1289,9 @@ class TestV2PostCommitPresentation:
             db_session.pending = True
             return completed
 
-        async def latest(*args, **kwargs):
+        async def refresh(_bot, _session, game_id):
             assert not db_session.pending
-            events.append("view")
-            db_session.pending = True
-            return _v2_view()
-
-        async def refresh(*args, **kwargs):
-            assert not db_session.pending
+            assert game_id == 7
             events.append("refresh")
 
         async def legacy_claim(*args, **kwargs):
@@ -1304,7 +1301,6 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(ai_game_service, "begin_question", begin)
         monkeypatch.setattr(ai_game_service, "classify_question", classify)
         monkeypatch.setattr(ai_game_service, "complete_question", complete)
-        monkeypatch.setattr(ai_game_service, "get_game_view", latest)
         monkeypatch.setattr(ai_game_service, "claim_turn", legacy_claim)
         monkeypatch.setattr(handler, "refresh_group_card", refresh)
         monkeypatch.setattr(
@@ -1322,7 +1318,7 @@ class TestV2PostCommitPresentation:
         message.reply = reply
         await handler.play_turn(message, db_session)
 
-        assert events == ["commit", "network", "commit", "reply", "view", "commit", "refresh"]
+        assert events == ["commit", "network", "commit", "reply", "refresh"]
 
     async def test_reused_question_replies_after_commit_without_refresh(self, monkeypatch):
         events = []
@@ -1515,19 +1511,13 @@ class TestV2PostCommitPresentation:
             events.append("submit")
             return result
 
-        async def latest(*args, **kwargs):
+        async def refresh(_bot, _session, game_id):
             assert not db_session.pending
-            events.append("view")
-            db_session.pending = True
-            return _v2_view()
-
-        async def refresh(*args, **kwargs):
-            assert not db_session.pending
+            assert game_id == 7
             events.append("refresh")
 
         monkeypatch.setattr(ai_game_service, "find_by_game_message", find)
         monkeypatch.setattr(ai_game_service, "submit_guess", submit)
-        monkeypatch.setattr(ai_game_service, "get_game_view", latest)
         monkeypatch.setattr(handler, "refresh_group_card", refresh)
         message = _Message("RISPOSTA: non è Portal 2")
 
@@ -1538,7 +1528,7 @@ class TestV2PostCommitPresentation:
         message.reply = reply
         await handler.play_turn(message, db_session)
 
-        assert events == ["submit", "commit", "reply", "view", "commit", "refresh"]
+        assert events == ["submit", "commit", "reply", "refresh"]
 
     async def test_guess_commit_failure_rolls_back_without_reply_or_publish(self, monkeypatch):
         events = []
@@ -1602,7 +1592,7 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(group_registry, "send_group_message", send)
         monkeypatch.setattr(ai_game_service, "get_game_view", latest)
         monkeypatch.setattr(ai_game_service, "move_anchor_if_current", cas)
-        await handler.refresh_group_card(_PublisherBot(events), db_session, _v2_view(anchor=None))
+        await handler.refresh_group_card(_PublisherBot(events), db_session, 7)
 
         assert events == ["view", "commit", "send", "cas", "commit"]
         assert not sent.deleted
@@ -1620,7 +1610,7 @@ class TestV2PostCommitPresentation:
 
         monkeypatch.setattr(ai_game_service, "get_game_view", latest)
 
-        await handler.refresh_group_card(_PublisherBot(events), db_session, _v2_view())
+        await handler.refresh_group_card(_PublisherBot(events), db_session, 7)
 
         assert events == ["view", "commit"]
 
@@ -1694,7 +1684,7 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(ai_game_service, "get_game_view", latest)
         monkeypatch.setattr(ai_game_service, "move_anchor_if_current", cas)
         await handler.refresh_group_card(
-            _PublisherBot(events, fail_edit=True), db_session, _v2_view(anchor=77),
+            _PublisherBot(events, fail_edit=True), db_session, 7,
         )
 
         assert events == [
@@ -1731,7 +1721,7 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(ai_game_service, "move_anchor_if_current", lose_cas)
 
         await handler.refresh_group_card(
-            _PublisherBot(events), db_session, _v2_view(anchor=None), strict=True,
+            _PublisherBot(events), db_session, 7, strict=True,
         )
 
         assert sent.deleted
@@ -1756,7 +1746,7 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(group_registry, "send_group_message", send)
         monkeypatch.setattr(ai_game_service, "get_game_view", latest)
 
-        await handler.refresh_group_card(_PublisherBot(events, fail_edit=True), db_session, _v2_view())
+        await handler.refresh_group_card(_PublisherBot(events, fail_edit=True), db_session, 7)
 
         assert events == ["view", "commit", "edit"]
 
@@ -2047,7 +2037,7 @@ async def test_tq_type_post_commit_hooks_commit_before_publish_and_roll_back_on_
         return None
 
     monkeypatch.setattr(ai_game_service, "get_game_view", missing_view)
-    with pytest.raises(RuntimeError, match="non piu' pubblicabile"):
+    with pytest.raises(handler.CardPublicationError, match="non disponibile"):
         await event_type._start_hook(_Bot(), session, 7)()
     assert event_log == ["commit"]
 
@@ -2275,14 +2265,14 @@ async def test_tq_card_recovery_failure_modes_are_not_silently_successful(monkey
 
     monkeypatch.setattr(ai_game_service, "get_game_view", broken_view)
     with pytest.raises(handler.CardPublicationError, match="rilettura"):
-        await handler.refresh_group_card(_Bot(), session, _v2_view(), strict=True)
+        await handler.refresh_group_card(_Bot(), session, 7, strict=True)
 
     async def missing_view(*_args):
         return None
 
     monkeypatch.setattr(ai_game_service, "get_game_view", missing_view)
     with pytest.raises(handler.CardPublicationError, match="non disponibile"):
-        await handler.refresh_group_card(_Bot(), session, _v2_view(), strict=True)
+        await handler.refresh_group_card(_Bot(), session, 7, strict=True)
 
 
 async def test_tq_non_strict_card_recovery_returns_cleanly_for_every_stale_state(monkeypatch):
@@ -2296,14 +2286,40 @@ async def test_tq_non_strict_card_recovery_returns_cleanly_for_every_stale_state
     await handler._publish_rendered_card(
         _Bot(), session, session_id=7, group_id=None, anchor_message_id=None, text="card",
     )
-    await handler.refresh_group_card(_Bot(), session, _v2_view())
+    await handler.refresh_group_card(_Bot(), session, 7)
 
     async def terminal(*_args):
         return _v2_view(status="finished")
 
     monkeypatch.setattr(ai_game_service, "get_game_view", terminal)
-    await handler.refresh_group_card(_Bot(), session, _v2_view())
+    await handler.refresh_group_card(_Bot(), session, 7)
     assert session.events == ["commit", "commit"]
+
+
+async def test_identical_card_is_success_without_resend_or_anchor_change(monkeypatch):
+    events: list[str] = []
+    session = _OrderedSession(events)
+
+    async def read(_session, game_id):
+        assert game_id == 7
+        session.pending = True
+        events.append("view")
+        return _v2_view()
+
+    async def edit(**kwargs):
+        assert not session.pending
+        assert kwargs["message_id"] == 77
+        events.append("edit")
+        raise TelegramBadRequest(method=EditMessageText(text="card"), message="message is not modified")
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("An identical edit must not create a new card or move its anchor")
+
+    monkeypatch.setattr(ai_game_service, "get_game_view", read)
+    monkeypatch.setattr(group_registry, "send_group_message", unexpected)
+    monkeypatch.setattr(ai_game_service, "move_anchor_if_current", unexpected)
+    await handler.refresh_group_card(SimpleNamespace(edit_message_text=edit), session, 7, strict=True)
+    assert events == ["view", "commit", "edit"]
 
 
 async def test_tq_anchor_loser_requires_a_winner_and_cleans_its_orphan(monkeypatch):

@@ -6,6 +6,7 @@ Deep-link payloads routed through /start:
   create_poll           → opens the poll-creation FSM in private chat (admin only)
   manage_quiz/guess/sound/twentyq → admin management list of that event type
   tqh_<id>             → read-only private Aldu's Game history; preserves FSM
+  telr_<id>            → read-only private Telephone finale; preserves FSM
   bet_custom_<e>_<o>   → opens the custom-amount FSM for event <e>, option <o>
   bet_<event_id>        → opens event detail in private chat
   guess_<id> / sound_<id> → plays a Guess The Game / Sound Quest round in private
@@ -264,6 +265,10 @@ async def cmd_start(
     if payload.startswith("tqh_"):
         from handlers.twenty_questions import open_game_history
         await open_game_history(message, db_session, payload)
+        return
+    if payload.startswith("telr_"):
+        from handlers.telephone import open_reveal
+        await open_reveal(message, db_session, payload)
         return
 
     # Welcome-trophy backfill (idempotent): reaching here means the caller is using

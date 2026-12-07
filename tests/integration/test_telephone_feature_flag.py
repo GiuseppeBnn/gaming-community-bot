@@ -58,6 +58,8 @@ async def test_disabled_handlers_do_not_read_state_database_or_call_telegram_or_
     await telephone.start_creation(message, object(), 1, object())
     await telephone.join(message, object(), object(), 42)
     assert "Link non disponibile" in message.answer.call_args.args[0]
+    await telephone.open_reveal(message, object(), "telr_42")
+    message.answer.assert_awaited_with("Link non disponibile.")
     with pytest.raises(SkipHandler):
         await telephone.reply(message, object())
     await telephone.publish_card(object(), object(), 42)
@@ -68,7 +70,8 @@ async def test_disabled_handlers_do_not_read_state_database_or_call_telegram_or_
         )
     await telephone.gallery(callback, TelephoneCb(action="view", game_id=42), object())
     await telephone.gallery(callback, TelephoneCb(action="compare", game_id=42), object())
-    assert callback.answer.await_count == 5
+    await telephone.browse_reveal(callback, TelephoneCb(action="read", game_id=42, stage=1), object())
+    assert callback.answer.await_count == 6
     assert all(call.args == ("Azione non disponibile.",) for call in callback.answer.call_args_list)
     await images.cmd_immagine(object(), object(), object())
     allowed, _ = await images.router.message.check_root_filters(object())

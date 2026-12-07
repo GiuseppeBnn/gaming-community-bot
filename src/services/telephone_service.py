@@ -55,6 +55,7 @@ class View:
     attempts: int
     announced: bool
     stages: tuple[Stage, ...]
+    comparison_file_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,7 @@ async def get_view(session: AsyncSession, game_id: int) -> View | None:
                 TelephoneGame.image_cap_microusd,
                 TelephoneGame.stage_attempts,
                 TelephoneGame.reveal_announced,
+                TelephoneGame.comparison_file_id,
             )
             .join(TelephoneGame, TelephoneGame.session_id == AIGameSession.id)
             .where(AIGameSession.id == game_id, AIGameSession.game_type == GAME_TYPE)
@@ -129,6 +131,7 @@ async def get_view(session: AsyncSession, game_id: int) -> View | None:
         attempts=r.stage_attempts,
         announced=r.reveal_announced,
         stages=stages,
+        comparison_file_id=r.comparison_file_id,
     )
 
 
@@ -667,3 +670,29 @@ async def claim_reveal_notice(session: AsyncSession, game_id: int) -> bool:
         .execution_options(synchronize_session=False)
     )
     return result.rowcount == 1
+
+
+async def claim_comparison(session: AsyncSession, game_id: int) -> bool:
+    """Reserve the one local composition attempt before downloading either photo."""
+    result = await session.execute(
+        update(TelephoneGame)
+        .where(
+            TelephoneGame.session_id == game_id,
+            TelephoneGame.comparison_file_id.is_(None),
+            exists(select(AIGameSession.id).where(
+                AIGameSession.id == game_id, AIGameSession.status == "finished",
+            )),
+        )
+        .values(comparison_file_id="")
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
+
+
+async def save_comparison(session: AsyncSession, game_id: int, file_id: str) -> None:
+    await session.execute(
+        update(TelephoneGame)
+        .where(TelephoneGame.session_id == game_id, TelephoneGame.comparison_file_id == "")
+        .values(comparison_file_id=file_id)
+        .execution_options(synchronize_session=False)
+    )

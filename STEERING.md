@@ -2496,16 +2496,23 @@ su errore permanente si rivela il prefisso raccolto. Il cap mensile non aumenta.
 Una generazione ammessa prima della deadline può terminare; poi si chiude.
 I log riportano stage/kind/status HTTP, durata e request-id tecnico, mai prompt,
 corpi di errore, credenziali o descrizioni.
-Una card gruppo viene editata per progresso e reveal sfogliabile (nessun invio
-ripetuto di album), con una notifica finale best-effort prenotata una volta nel DB;
-il reveal apre l'ultima immagine con la descrizione iniziale, offre il confronto
-prima/dopo e la ricostruzione di tutti i passaggi. Con un solo passaggio non c'è
-un confronto fittizio; senza immagini resta il messaggio breve. Callback di
-confronto e galleria richiedono partita conclusa e card gruppo corretta; le vecchie
-callback `view` restano valide. Nessuna generazione per navigare. Ogni autore
-continua a ricevere in DM l'immagine prodotta dalla propria descrizione;
-gli admin possono riprovare la presentazione dagli Eventi
-senza rigenerare immagini. La primissima `send_message` conserva il consueto limite
+Una card gruppo viene editata per progresso e finale fisso (nessun album),
+con una notifica best-effort prenotata una volta nel DB. Da due a quattro tappe
+mostra gli originali prima/dopo affiancati senza crop e la descrizione iniziale.
+`telephone_games.comparison_file_id` è additivo: NULL prima del tentativo, stringa
+vuota dopo la prenotazione, `file_id` dopo l'upload. Il CAS precede download e
+composizione locale (massimo 4 MiB e 4 MP per foto); sono conservati solo ID
+Telegram, non file. Su errore o interruzione resta la via con ultima foto:
+l'admin può riaggiornare la card senza ripetere la composizione. Una tappa =
+foto singola, zero tappe = testo.
+
+**Com’è successo?** apre `/start telr_<id>` dopo onboarding e prima di
+`leave_answering`. Richiede partita conclusa e pubblicata nel gruppo effettivo,
+DM del lettore e membership verificata anche ai tap successivi. La navigazione
+edita solo il messaggio privato, senza modifica FSM, annuncio o generazione.
+Le vecchie callback `view`/`compare` verificano l'anchor e aprono lo stesso DM.
+Ogni autore continua a ricevere in DM l'immagine della propria descrizione.
+La primissima `send_message` conserva il consueto limite
 Telegram send→salvataggio: un crash in quella finestra può lasciare una card orfana,
 non una seconda generazione pagata. Il contenuto privato non è inviolabile agli
 screenshot: `protect_content` riduce inoltri accidentali, non garantisce segretezza.
@@ -2552,7 +2559,11 @@ I giochi AI persistenti condividono `AIGameSession` (aggregate e lifecycle) e
 stato (`TwentyQuestionsGame`; in futuro misteri). Il tipo-evento `twentyq` pubblica
 **Il gioco segreto di Alduino**; 20 Domande è il comportamento **legacy v1**.
 La terminalizzazione è caller-owned: il caller committa, poi il publisher Telegram
-agisce post-commit. Avvio, chiusura e scadenza sono ritentabili e la scadenza viene
+agisce post-commit. Per l'avvio o un turno v2 registrato il publisher riceve l'ID
+e legge la vista una sola volta sotto il lock di presentazione, prima dell'I/O
+Telegram e a transazione chiusa al momento dell'invio. Un edit identico è un
+successo: non ripubblica la card né cambia l'anchor. Avvio, chiusura e scadenza
+sono ritentabili e la scadenza viene
 ricontrollata dopo il lock, quindi un turno tardivo non entra nel ledger né paga premi.
 
 Una sola sessione `twentyq` può essere avviata per gruppo: il service serializza

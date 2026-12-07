@@ -20,11 +20,12 @@ import database.connection as conn_mod
 pytestmark = [pytest.mark.pg]
 
 
-async def test_telephone_attempt_counter_migrates_existing_rows_idempotently(
+async def test_telephone_columns_migrate_existing_rows_idempotently(
     pg_engine, monkeypatch
 ):
     async with pg_engine.begin() as c:
         await c.execute(text("ALTER TABLE telephone_games DROP COLUMN stage_attempts"))
+        await c.execute(text("ALTER TABLE telephone_games DROP COLUMN comparison_file_id"))
         game_id = await c.scalar(
             text(
                 "INSERT INTO ai_game_sessions (game_type,title,creator_tg_id,status,next_turn_no) VALUES ('telephone','Old relay',1,'finished',1) RETURNING id"
@@ -40,6 +41,7 @@ async def test_telephone_attempt_counter_migrates_existing_rows_idempotently(
     await _run_migrations(pg_engine, monkeypatch)
     columns = await _columns(pg_engine, "telephone_games")
     assert columns["stage_attempts"]["nullable"] is False
+    assert columns["comparison_file_id"] == {"default": None, "nullable": True, "type": "text"}
     async with pg_engine.connect() as c:
         assert (
             await c.scalar(

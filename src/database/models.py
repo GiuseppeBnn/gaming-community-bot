@@ -897,6 +897,8 @@ class TelephoneGame(Base):
     image_cap_microusd: Mapped[int] = mapped_column(Integer, nullable=False)
     reveal_announced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     stage_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # NULL: not attempted; "": reserved/fallback; otherwise a reusable Telegram photo.
+    comparison_file_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class TelephoneVisit(Base):

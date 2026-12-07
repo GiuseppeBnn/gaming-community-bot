@@ -19,11 +19,24 @@ da `telephone_image`, ma la lane mensile resta la stessa.
 4. La prima persona inventa una scena di 1–150 caratteri, rispondendo al prompt.
    Le altre vedono solo l'ultima immagine e la descrivono. L'AI ridisegna alla cieca.
 5. Ogni autore continua a ricevere in privato il risultato della propria descrizione.
-   Dopo quattro immagini, o alla chiusura/scadenza, la card mostra l'ultima immagine
-   e la scena di partenza: **Guarda l'inizio/Guarda il risultato** confronta prima e
-   dopo, **Ricostruisci la catena** apre tutti i passaggi con descrizione e autore.
-   Con un solo passaggio si mostra direttamente quello, senza un confronto fittizio.
-   Nessuna nuova generazione o messaggio gruppo per sfogliare/confrontare.
+   Dopo quattro immagini, o alla chiusura/scadenza, la card mostra la scena di
+   partenza e le immagini **Prima** e **Dopo** affiancate. Con un solo passaggio
+   mostra la foto singola; senza passaggi resta testuale.
+6. **Com’è successo?** apre in privato il primo passaggio, con foto, descrizione
+   e autore. I numeri portano direttamente agli altri passaggi. Due spettatori
+   possono sfogliare su tappe diverse: nessuno modifica la card del gruppo.
+   I vecchi bottoni aprono lo stesso lettore. Non serve giocare per consultarlo,
+   ma occorre appartenere al gruppo anche se si è ricevuto il link da altri.
+
+### Collaudo del finale su test
+
+Chiudere una staffetta con almeno due passaggi via **Chiudi e svela**, oppure
+completarla normalmente. Su un telefono, verificare che prima e dopo si distinguano
+senza zoom e che entrambe le immagini siano intere. Due membri aprono **Com’è
+successo?** e selezionano due numeri distinti: ognuno deve restare sulla propria
+tappa. Dagli Eventi, **Aggiorna card / risultato** deve conservare il confronto
+senza un altro annuncio. Su una staffetta già conclusa l'aggiornamento può
+sostituire il vecchio finale; non genera nuove immagini AI.
 
 La richiesta di preparazione non genera immagini. Ogni persona può vedere un
 solo turno nella catena (immagine ricevuta e proprio risultato); il doppio tap
@@ -129,6 +142,7 @@ Fonti ufficiali:
 - [Schema ufficiale: ImageGenerationProviderPreferences](https://openrouter.ai/openapi.json)
 - [Black Forest Labs: modello distillato e 16 step](https://github.com/black-forest-labs/flux-3-image-klein)
 - [Deep link Telegram](https://core.telegram.org/bots/features#deep-linking)
+- [Download Telegram](https://core.telegram.org/bots/api#getfile) e [edit dei media](https://core.telegram.org/bots/api#editmessagemedia)
 
 ## Invarianti tecnici e limiti onesti
 
@@ -148,6 +162,13 @@ Fonti ufficiali:
   finanziaria orfana resta conservativamente impegnata nel budget.
 - Sono conservati soltanto `file_id` Telegram e descrizioni nella partita, non
   base64 nel DB. La risposta HTTP è limitata a 12 MiB e validata come PNG/JPEG.
+- Il confronto usa una sola composizione locale con Pillow, fuori dall'event
+  loop: due download Telegram limitati ciascuno a 4 MiB e 4 megapixel, senza
+  crop né storage esterno. Il bot salva il `file_id` del JPEG per riusarlo.
+  Se una foto non è scaricabile, l'upload fallisce o il processo si interrompe
+  prima di salvare l'ID, al prossimo aggiornamento rimane l'ultima foto e il
+  lettore privato, senza altre composizioni o richieste AI. Il link non cambia
+  lo stato di altri giochi privati e non aggira i controlli di accesso.
 - L'edit della card/reveal è ritentabile dal dettaglio admin senza spendere.
   L'invio della **prima** card ha il limite non eliminabile della Bot API: crash
   dopo invio ma prima del salvataggio può lasciare una card duplicata/orfana.

@@ -7,9 +7,9 @@ import logging
 import traceback
 from weakref import WeakValueDictionary
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -17,10 +17,12 @@ from aiogram.types import (
     CallbackQuery,
     ForceReply,
     InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InputMediaPhoto,
     Message,
     ReplyParameters,
 )
+from aiogram.utils.deep_linking import create_start_link
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +34,7 @@ from services import (
     ai_budget,
     group_registry,
     image_service,
+    telephone_comparison,
     telephone_service as game,
 )
 from utils.text import esc
@@ -66,67 +69,126 @@ def _retry_keyboard(game_id: int):
 
 
 _member = group_registry.verify_current_member
+REVEAL_LINK_PREFIX = "telr_"
+_MAX_GAME_ID = 2**31 - 1
+_REVEAL_UNAVAILABLE = "Link non disponibile."
 
 
-def _gallery(view: game.View, number: int, *, comparison: bool = False):
+def _stage_photo(view: game.View, number: int) -> tuple[InputMediaPhoto, InlineKeyboardMarkup | None]:
     stage = view.stages[number - 1]
+    caption = (
+        f"📞 <b>Telefono senza fili #{view.id}</b>\n"
+        f"<b>Passaggio {number}/{len(view.stages)}</b> · {esc(stage.author)}\n\n"
+        f"{esc(stage.description)}"
+    )
+    kb = None
+    if len(view.stages) > 1:
+        # Direct access to every step: an unavailable old photo can't block the reader.
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text=f"• {i} •" if i == number else str(i),
+                callback_data=TelephoneCb(action="read", game_id=view.id, stage=i).pack(),
+            )
+            for i in range(1, len(view.stages) + 1)
+        ]])
+    return InputMediaPhoto(media=stage.file_id, caption=caption, parse_mode="HTML"), kb
+
+
+async def _reveal_link(bot: Bot, game_id: int) -> str | None:
+    try:
+        return await create_start_link(bot, f"{REVEAL_LINK_PREFIX}{game_id}")
+    except Exception as exc:  # noqa: BLE001 — missing username must not suppress the reveal
+        log.info("Telephone reveal link unavailable error=%s", type(exc).__name__)
+        return None
+
+
+def _final_caption(view: game.View, photo_line: str) -> str:
     ending = (
         "🏁 Catena completa!"
         if view.reason == "completed"
         else "🏁 Staffetta chiusa: ecco la catena raccolta."
     )
-    caption = (
+    return (
         f"📞 <b>Telefono senza fili #{view.id}</b>\n{ending}\n\n"
-        f"<b>{number}/{len(view.stages)}</b> · {esc(stage.author)}\n"
-        f"{esc(stage.description)}\n\nSfoglia per vedere come è cambiata la scena."
+        f"💭 <b>La scena di partenza</b>\n{esc(view.stages[0].description)}\n\n"
+        f"{photo_line}"
     )
-    b = InlineKeyboardBuilder()
-    if comparison and len(view.stages) > 1:
-        first = number == 1
-        caption = (
-            f"📞 <b>Telefono senza fili #{view.id}</b>\n{ending}\n\n"
-            f"💭 <b>La scena di partenza:</b>\n{esc(view.stages[0].description)}\n\n"
-            + ("🖼 <b>La prima immagine.</b>" if first else "🌀 <b>Ed ecco dove siamo arrivati!</b>")
-            + "\nCome è cambiata? Confronta le immagini o ricostruisci la catena."
+
+
+async def _edit_photo(
+    bot: Bot, chat_id: int, anchor: int, media: InputMediaPhoto,
+    kb: InlineKeyboardMarkup | None,
+) -> Message | bool | None:
+    try:
+        return await bot.edit_message_media(
+            chat_id=chat_id, message_id=anchor, media=media, reply_markup=kb,
+            request_timeout=15,
         )
-        b.button(
-            text="🌀 Guarda il risultato" if first else "🖼 Guarda l'inizio",
-            callback_data=TelephoneCb(
-                action="compare", game_id=view.id, stage=len(view.stages) if first else 1
-            ).pack(),
-        )
-        b.button(
-            text="🔎 Ricostruisci la catena",
-            callback_data=TelephoneCb(action="view", game_id=view.id, stage=1).pack(),
-        )
-        b.adjust(1)
-        return InputMediaPhoto(media=stage.file_id, caption=caption, parse_mode="HTML"), b.as_markup()
-    if number > 1:
-        b.button(
-            text="⬅️ Prima",
-            callback_data=TelephoneCb(action="view", game_id=view.id, stage=number - 1).pack(),
-        )
-    if number < len(view.stages):
-        b.button(
-            text="Dopo ➡️",
-            callback_data=TelephoneCb(action="view", game_id=view.id, stage=number + 1).pack(),
-        )
-    b.adjust(2)
-    if len(view.stages) > 1:
-        b.row(
-            InlineKeyboardButton(
-                text="🖼 Prima e dopo",
-                callback_data=TelephoneCb(
-                    action="compare", game_id=view.id, stage=len(view.stages)
-                ).pack(),
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in exc.message.lower():
+            raise
+        return None
+
+
+async def _publish_final_photo(
+    bot: Bot, session: AsyncSession, view: game.View, group_id: int, anchor: int,
+) -> bool:
+    link = await _reveal_link(bot, view.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔎 Com’è successo?", url=link),
+    ]]) if link else None
+    reader_hint = "" if link else f"\n\nIn privato: /start {REVEAL_LINK_PREFIX}{view.id}"
+    photo: str | BufferedInputFile | None = view.comparison_file_id
+    if len(view.stages) > 1 and photo is None:
+        claimed = await game.claim_comparison(session, view.id)
+        await session.commit()
+        if not claimed:
+            return False  # A concurrent publisher owns the first attempt and notice.
+        try:
+            jpeg = await telephone_comparison.build(
+                bot, view.stages[0].file_id, view.stages[-1].file_id,
             )
+            photo = BufferedInputFile(jpeg, filename="prima-e-dopo.jpg")
+        except Exception as exc:  # noqa: BLE001 — the optional collage must not block the final photo
+            log.info("Telephone comparison unavailable game=%s error=%s", view.id, type(exc).__name__)
+    if photo:
+        media = InputMediaPhoto(
+            media=photo,
+            caption=_final_caption(view, "🖼 <b>Prima</b> (sinistra) · <b>Dopo</b> (destra)") + reader_hint,
+            parse_mode="HTML",
         )
-    return InputMediaPhoto(media=stage.file_id, caption=caption, parse_mode="HTML"), b.as_markup()
+        try:
+            edited = await _edit_photo(bot, group_id, anchor, media, kb)
+        except TelegramAPIError as exc:
+            log.info("Telephone comparison not published game=%s error=%s", view.id, type(exc).__name__)
+        else:
+            if isinstance(photo, BufferedInputFile) and isinstance(edited, Message) and edited.photo:
+                await game.save_comparison(session, view.id, edited.photo[-1].file_id)
+                await session.commit()
+            return True
+    label = "🌀 L’ultima immagine della catena." if len(view.stages) > 1 else "🖼 L’unica immagine della catena."
+    last = InputMediaPhoto(
+        media=view.stages[-1].file_id, caption=_final_caption(view, label) + reader_hint,
+        parse_mode="HTML",
+    )
+    try:
+        await _edit_photo(bot, group_id, anchor, last, kb)
+    except TelegramBadRequest:
+        # If the last file is gone, retain a usable entry on a text or legacy photo anchor.
+        kwargs = dict(chat_id=group_id, message_id=anchor, reply_markup=kb, request_timeout=15)
+        caption = _final_caption(view, "Ultima immagine non disponibile.") + reader_hint
+        try:
+            await bot.edit_message_text(text=caption, parse_mode="HTML", **kwargs)
+        except TelegramBadRequest as exc:
+            error = exc.message.lower()
+            if "no text in the message" in error:
+                await bot.edit_message_caption(caption=caption, parse_mode="HTML", **kwargs)
+            elif "message is not modified" not in error:
+                raise
+    return True
 
 
-async def publish_card(
-    bot, session: AsyncSession, game_id: int, number: int = 0, *, comparison: bool = False
-) -> None:
+async def publish_card(bot, session: AsyncSession, game_id: int) -> None:
     if not settings.telephone_enabled:
         return
     lock = _card_locks.setdefault(game_id, asyncio.Lock())
@@ -138,10 +200,9 @@ async def publish_card(
         anchor = view.anchor
         b = InlineKeyboardBuilder()
         if view.status == "running":
-            me = await bot.get_me()
             b.button(
                 text="📞 Prendo la staffetta",
-                url=f"https://t.me/{me.username}?start=telefono_{game_id}",
+                url=await create_start_link(bot, f"telefono_{game_id}"),
             )
             activity = (
                 "⏸️ Immagine non riuscita: passaggio recuperabile."
@@ -161,55 +222,44 @@ async def publish_card(
                 "Alla fine confrontiamo prima e dopo e sveliamo la catena! "
                 "La partita si chiude entro 30 minuti."
             )
-        else:
-            text = f"📞 <b>Telefono senza fili #{game_id}</b>\nStaffetta chiusa senza immagini: riproviamo un'altra volta!"
-        try:
-            if view.status == "finished" and view.stages and view.anchor:
-                media, kb = _gallery(
-                    view,
-                    max(1, min(number or len(view.stages), len(view.stages))),
-                    comparison=comparison or number == 0,
-                )
-                await bot.edit_message_media(
-                    chat_id=view.group_id, message_id=view.anchor, media=media, reply_markup=kb
-                )
-            elif view.anchor:
+        reveal = view.status == "finished" and bool(view.stages)
+        if view.status != "running":
+            ending = (
+                "🏁 Staffetta chiusa."
+                if reveal else "Staffetta chiusa senza immagini: riproviamo un'altra volta!"
+            )
+            text = f"📞 <b>Telefono senza fili #{game_id}</b>\n{ending}"
+        if anchor is None:
+            # Initial publication has a Telegram send/DB-save crash window.
+            message = await bot.send_message(
+                view.group_id, text, reply_markup=b.as_markup(), parse_mode="HTML",
+            )
+            anchor = message.message_id
+            await game.set_anchor(session, game_id, anchor)
+            await session.commit()
+        elif not reveal:
+            try:
                 await bot.edit_message_text(
                     chat_id=view.group_id,
-                    message_id=view.anchor,
+                    message_id=anchor,
                     text=text,
                     reply_markup=b.as_markup(),
                     parse_mode="HTML",
                 )
-            else:
-                # Initial publication has the usual Telegram send/DB-save crash
-                # window. Later progress/reveal edits the same durable message.
-                message = await bot.send_message(
-                    view.group_id, text, reply_markup=b.as_markup(), parse_mode="HTML"
-                )
-                await game.set_anchor(session, game_id, message.message_id)
-                await session.commit()
-                anchor = message.message_id
-                if view.status == "finished" and view.stages:
-                    media, kb = _gallery(view, len(view.stages), comparison=True)
-                    await bot.edit_message_media(
-                        chat_id=view.group_id,
-                        message_id=message.message_id,
-                        media=media,
-                        reply_markup=kb,
-                    )
-        except TelegramBadRequest as exc:
-            if "message is not modified" not in str(exc).lower():
-                raise
+            except TelegramBadRequest as exc:
+                if "message is not modified" not in exc.message.lower():
+                    raise
+        if reveal and not await _publish_final_photo(bot, session, view, view.group_id, anchor):
+            return
         if view.status == "finished" and not view.announced:
             claimed = await game.claim_reveal_notice(session, game_id)
             await session.commit()
             if claimed:
                 # Best-effort, at-most-once notification. A crash here may
-                # lose the ping, but cannot spam it on every gallery click.
+                # lose the ping, but later refreshes won't duplicate it.
                 await bot.send_message(
                     view.group_id,
-                    "📞 Staffetta conclusa! Il risultato è nella card qui sopra: sfoglia la catena 👆"
+                    "📞 Staffetta conclusa! Il risultato è nella card qui sopra 👆"
                     if view.stages
                     else "📞 Staffetta chiusa senza immagini. Riproviamo un'altra volta!",
                     reply_parameters=ReplyParameters(
@@ -465,35 +515,104 @@ async def retry_control(
     await _run_generation(callback.message, db_session, c, view, description)
 
 
-@router.callback_query(TelephoneCb.filter(F.action.in_({"view", "compare"})))
-async def gallery(
-    callback: CallbackQuery, callback_data: TelephoneCb, db_session: AsyncSession
+async def _read_reveal(db_session: AsyncSession, game_id: int, step: int) -> game.View | None:
+    if not 0 < game_id <= _MAX_GAME_ID or not 1 <= step <= game.STAGES:
+        await db_session.rollback()
+        return None
+    try:
+        view = await game.get_view(db_session, game_id)
+    finally:
+        await db_session.rollback()
+    if (
+        view is None or view.status != "finished" or view.anchor is None
+        or not view.group_id or view.group_id != group_registry.get_group_id()
+        or step > len(view.stages)
+    ):
+        return None
+    return view
+
+
+async def open_reveal(message: Message, db_session: AsyncSession, payload: str) -> None:
+    """Read-only /start landing. Never claims a turn or touches private FSM state."""
+    if not settings.telephone_enabled:
+        await message.answer(_REVEAL_UNAVAILABLE)
+        return
+    if (
+        message.chat.type != "private" or message.from_user is None
+        or message.chat.id != message.from_user.id
+    ):
+        await db_session.rollback()
+        return
+    value = payload.removeprefix(REVEAL_LINK_PREFIX)
+    game_id = int(value) if 0 < len(value) <= 10 and value.isascii() and value.isdecimal() else 0
+    view = await _read_reveal(db_session, game_id, 1)
+    if view is None or not await _member(message.bot, message.from_user.id):
+        await message.answer(_REVEAL_UNAVAILABLE)
+        return
+    media, kb = _stage_photo(view, 1)
+    try:
+        await message.answer_photo(
+            media.media, caption=media.caption, parse_mode="HTML", reply_markup=kb,
+            protect_content=True, request_timeout=15,
+        )
+    except TelegramBadRequest:
+        await message.answer(
+            f"{media.caption}\n\nFoto non disponibile.",
+            parse_mode="HTML", reply_markup=kb, protect_content=True,
+        )
+
+
+@router.callback_query(TelephoneCb.filter(F.action == "read"))
+async def browse_reveal(
+    callback: CallbackQuery, callback_data: TelephoneCb, db_session: AsyncSession,
 ) -> None:
     if not settings.telephone_enabled:
         await callback.answer("Azione non disponibile.")
         return
-    view = await game.get_view(db_session, callback_data.game_id)
-    await db_session.rollback()
+    message = callback.message
     if (
-        view is None
-        or view.status != "finished"
-        or not view.stages
-        or callback.message is None
-        or callback.message.chat.id != view.group_id
-        or callback.message.message_id != view.anchor
-        or not 1 <= callback_data.stage <= len(view.stages)
-        or (
-            callback_data.action == "compare"
-            and callback_data.stage not in (1, len(view.stages))
+        not isinstance(message, Message) or message.chat.type != "private"
+        or message.chat.id != callback.from_user.id or message.reply_markup is None
+        or not any(
+            button.callback_data == callback.data
+            for row in message.reply_markup.inline_keyboard for button in row
         )
     ):
-        await callback.answer("Galleria non disponibile.")
+        await db_session.rollback()
+        await callback.answer(_REVEAL_UNAVAILABLE)
         return
-    await callback.answer()
-    await publish_card(
-        callback.bot,
-        db_session,
-        view.id,
-        callback_data.stage,
-        comparison=callback_data.action == "compare",
-    )
+    view = await _read_reveal(db_session, callback_data.game_id, callback_data.stage)
+    if view is None or not await _member(callback.bot, callback.from_user.id):
+        await callback.answer(_REVEAL_UNAVAILABLE)
+        return
+    media, kb = _stage_photo(view, callback_data.stage)
+    try:
+        await _edit_photo(callback.bot, message.chat.id, message.message_id, media, kb)
+    except TelegramAPIError:
+        await callback.answer("Non riesco ad aprire questo passaggio.", show_alert=True)
+    else:
+        await callback.answer()
+
+
+@router.callback_query(TelephoneCb.filter(F.action.in_({"view", "compare"})))
+async def gallery(
+    callback: CallbackQuery, callback_data: TelephoneCb, db_session: AsyncSession,
+) -> None:
+    """Old public buttons still work, but never move the shared card."""
+    if not settings.telephone_enabled:
+        await callback.answer("Azione non disponibile.")
+        return
+    view = await _read_reveal(db_session, callback_data.game_id, callback_data.stage)
+    message = callback.message
+    if (
+        view is None or message is None or message.chat.id != view.group_id
+        or message.message_id != view.anchor
+        or (callback_data.action == "compare" and callback_data.stage not in (1, len(view.stages)))
+    ):
+        await callback.answer(_REVEAL_UNAVAILABLE)
+        return
+    link = await _reveal_link(callback.bot, view.id)
+    if link:
+        await callback.answer(url=link)
+    else:
+        await callback.answer(f"In privato: /start {REVEAL_LINK_PREFIX}{view.id}", show_alert=True)
