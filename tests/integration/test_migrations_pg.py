@@ -20,6 +20,23 @@ import database.connection as conn_mod
 pytestmark = [pytest.mark.pg]
 
 
+async def test_focus_migration_preserves_existing_classic_round_and_session(pg_engine, pg_session, monkeypatch):
+    from services import guess_service as game
+    r = await game.create_round(pg_session, kind="guess", creator_tg_id=1, title="Vecchio",
+                                group_id=-77, media_kind="photo", media_file_id="file",
+                                answer="Doom", aliases=[], hints=[], max_attempts=3, time_limit_seconds=0)
+    await game.start_or_resume(pg_session, r.id, 12)
+    await pg_session.commit()
+    async with pg_engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE guess_rounds DROP COLUMN focus_cell"))
+        await conn.execute(text("ALTER TABLE guess_sessions DROP COLUMN focus_path"))
+    await _run_migrations(pg_engine, monkeypatch)
+    await _run_migrations(pg_engine, monkeypatch)
+    async with pg_engine.connect() as conn:
+        assert (await conn.execute(text("SELECT title, focus_cell FROM guess_rounds"))).one() == ("Vecchio", None)
+        assert (await conn.execute(text("SELECT user_tg_id, focus_path FROM guess_sessions"))).one() == (12, "")
+
+
 async def test_telephone_columns_migrate_existing_rows_idempotently(
     pg_engine, monkeypatch
 ):

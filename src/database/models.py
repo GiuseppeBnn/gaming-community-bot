@@ -571,11 +571,13 @@ class GuessRound(Base):
     status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
     group_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
 
-    # Telegram file_id, resent at play time. Never downloaded: the bot keeps no
-    # media on disk. Validated at creation by sending it straight back to the
+    # Telegram file_id, resent at play time in classic rounds (Fuori campo instead
+    # cuts bounded thumbnails in memory). Never stored on disk. Validated by sending it back to the
     # admin, which is the only moment a dead file_id can still be fixed.
     media_file_id: Mapped[str] = mapped_column(String(256), nullable=False)
     media_kind: Mapped[str] = mapped_column(String(16), nullable=False)  # photo|audio|voice
+    # NULL keeps the ordinary Guess flow. Otherwise the starting square (0–8).
+    focus_cell: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     # The canonical answer, admin-authored (trusted input). ``aliases_json`` holds
     # extra spellings the admin wants accepted without asking the model at all.
@@ -639,6 +641,8 @@ class GuessSession(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     solved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     solved_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Two optional discoveries in order, not including the shared starting cell.
+    focus_path: Mapped[str] = mapped_column(String(2), default="", server_default="", nullable=False)
     solve_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     attempts_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # Submissions the judge could not verify (AI unreachable). They are recorded

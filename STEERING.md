@@ -1556,6 +1556,11 @@ avviso di tastiera superata, mai un ingresso al recorder. Il riepilogo conferma 
 
 ## 19.b Guess The Game & Sound Quest (privato, giudizio AI)
 
+Eccezione opt-in: **[Fuori campo](docs/fuori-campo.md)** usa lo stesso round e giudice, ma non il media privato
+intero né payout/XP/trofei. `focus_cell IS NULL` conserva la semantica classica. Nessun listener HTTP senza
+`FUORI_CAMPO_APP`. L'API verifica dati di lancio firmati e recenti, membership stretta, ban/onboarding, gruppo
+effettivo e privilegi admin sul setup. Solo l'handler committa; nessun lock o transazione sulla chiamata AI.
+
 Indovinare un videogioco da un'**immagine** (`guess`) o da un **audio** (`sound`). Creati e
 gestiti solo da admin, giocati **in privato**. Vince chi ci arriva in **meno tentativi**; a
 parità conta il **tempo**.

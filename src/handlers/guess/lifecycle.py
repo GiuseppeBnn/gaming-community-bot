@@ -23,17 +23,18 @@ from __future__ import annotations
 from aiogram.filters.command import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
-from database.models import ScheduledTask
+from database.models import GuessRound, ScheduledTask
 from filters.admin_filter import is_admin
 from handlers._mentions import mention_many
 from handlers._privacy import redirect_to_private
 from handlers._trophy_announce import announce_trophies
 from services import (
     badge_service,
+    focus_game,
     group_registry,
     guess_service,
     progress_service,
@@ -51,13 +52,20 @@ async def open_round(bot, db_session: AsyncSession, round_id: int) -> tuple[bool
     group_id = group_registry.get_group_id()
     if group_id == 0:
         return False, "GROUP_ID non configurato."
+    if settings.fuori_campo_app:
+        # Serialize activation with the last admin selection in the Mini App.
+        await db_session.execute(select(GuessRound.id).where(GuessRound.id == round_id).with_for_update())
     round_ = await guess_service.get_round(db_session, round_id)
     if round_ is None:
         return False, "Round non trovato."
+    if settings.fuori_campo_app:
+        await db_session.refresh(round_, ["status", "focus_cell"])
     if round_.status == "running":
         return False, "Questo round è già in corso."
     if round_.status == "finished":
         return False, "Questo round è già stato giocato."
+    if round_.focus_cell is not None and (not settings.fuori_campo_app or round_.group_id != group_id):
+        return False, "Variante non disponibile."
 
     # An absolute close is fixed at creation, so a round started after that instant
     # would arm its auto-close in the past. Refuse here, before the announcement is
@@ -91,18 +99,22 @@ async def open_round(bot, db_session: AsyncSession, round_id: int) -> tuple[bool
     try:
         bot_info = await bot.get_me()
         desc_txt = f"<i>{esc(round_.description)}</i>\n" if round_.description else ""
+        focus = round_.focus_cell is not None
+        url = (focus_game.link(bot_info.username, round_id) if focus else
+               f"https://t.me/{bot_info.username}?start={round_.kind}_{round_.id}")
+        rules = ("🔎 Riconosci il gioco da un dettaglio. Puoi scoprire altri due riquadri "
+                 "confinanti: scegli tu dove guardare. Nessun premio." if focus else
+                 f"🏆 {guess_service.format_prize_summary(round_)}\n\n"
+                 "Gioca in <b>chat privata</b> col bot! Vince chi ci arriva in <b>meno "
+                 "tentativi</b> — a parità conta il tempo. 🏁")
         await group_registry.send_group_message(
             bot, db_session,
-            f"{spec.emoji} <b>{esc(spec.label.upper())}: {esc(round_.title)}</b>\n"
+            f"{spec.emoji} <b>{'FUORI CAMPO' if focus else esc(spec.label.upper())}: {esc(round_.title)}</b>\n"
             f"{desc_txt}"
-            f"🎯 {round_.max_attempts} tentativi · {time_txt} · "
-            f"🏆 {guess_service.format_prize_summary(round_)}{closes_txt}\n\n"
-            "Gioca in <b>chat privata</b> col bot! Vince chi ci arriva in <b>meno "
-            "tentativi</b> — a parità conta il tempo. 🏁",
+            f"🎯 {round_.max_attempts} tentativi · {time_txt}{closes_txt}\n{rules}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(
-                    text="▶️ Gioca",
-                    url=f"https://t.me/{bot_info.username}?start={round_.kind}_{round_.id}",
+                    text="🔎 Esamina il dettaglio" if focus else "▶️ Gioca", url=url,
                 )
             ]]),
         )
@@ -178,6 +190,13 @@ async def close_round(bot, db_session: AsyncSession, round_id: int) -> tuple[boo
         .values(status="cancelled")
     )
 
+    if round_.focus_cell is not None:
+        text = (f"🔎 <b>Fuori campo · {esc(round_.title)}</b>\nEra <b>{esc(round_.answer)}</b>.\n\n"
+                + await focus_game.recap(db_session, round_id))
+        await db_session.commit()
+        await _publish_result(bot, db_session, round_, text)
+        return True, "🏁 Fuori campo concluso."
+
     ranked = await guess_service.standings(db_session, round_id)
     awards = await guess_service.award_prizes(db_session, round_id)
 
@@ -220,6 +239,11 @@ async def close_round(bot, db_session: AsyncSession, round_id: int) -> tuple[boo
     # coins they got), not just the solver podium `ranked` used for the trophies above.
     full_ranking = await guess_service.full_standings(db_session, round_id)
     text = await _podium_text(db_session, round_, full_ranking, awards)
+    return await _publish_result(bot, db_session, round_, text)
+
+
+async def _publish_result(bot, db_session, round_, text):
+    round_id = round_.id
     group_id = group_registry.get_group_id()
     if group_id != 0:
         # Two separate `try`s, and the split is the point. The medium is a bonus;
@@ -267,12 +291,13 @@ async def _show_play_view(message: Message, db_session: AsyncSession, kind: str)
         # Button text is not HTML-parsed → raw title is fine here.
         b.button(
             text=f"▶️ Gioca: {r.title[:30]}",
-            url=f"https://t.me/{bot_info.username}?start={kind}_{r.id}",
+            url=(focus_game.link(bot_info.username, r.id) if r.focus_cell is not None
+                 else f"https://t.me/{bot_info.username}?start={kind}_{r.id}"),
         )
     b.adjust(1)
     await reply_static(
         message,
-        f"{spec.emoji} <b>{esc(spec.label)} in corso!</b> Tocca per giocare in chat privata:",
+        f"{spec.emoji} <b>{esc(spec.label)} in corso!</b> Tocca il round per giocare:",
         kind,
         reply_markup=b.as_markup(),
     )

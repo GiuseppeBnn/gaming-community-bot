@@ -22,10 +22,11 @@ from aiogram.types import Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config_data.config import settings
 from database.models import ScheduledTask
 from handlers.callbacks import EventCb, GuessAliasCb
 from handlers.guess._shared import kind_of
-from services import guess_service, schedule_service
+from services import focus_game, guess_service, schedule_service
 from services.public_event import PublicEvent
 from utils.text import esc, format_seconds_short
 
@@ -67,7 +68,8 @@ def _recap_lines(round_) -> list[str]:
             if round_.round_duration_seconds
             else "manuale"
         ),
-        f"🏆 {guess_service.format_prize_summary(round_)}",
+        ("🔎 Fuori campo · nessun premio" if round_.focus_cell is not None
+         else f"🏆 {guess_service.format_prize_summary(round_)}"),
     ]
 
 
@@ -92,7 +94,8 @@ class GuessType:
         return [
             PublicEvent(
                 key=self.key, item_id=round_.id, title=round_.title,
-                summary=f"{round_.max_attempts} tentativi · gioca in privato",
+                summary=f"{round_.max_attempts} tentativi · " + (
+                    "Fuori campo" if round_.focus_cell is not None else "gioca in privato"),
                 emoji=kind_of(self.kind).emoji,
                 deep_link_payload=f"{self.kind}_{round_.id}",
             )
@@ -103,7 +106,8 @@ class GuessType:
         self, db_session: AsyncSession, item_id: int
     ) -> PublicEvent | None:
         round_ = await guess_service.get_round(db_session, item_id)
-        if round_ is None or round_.kind != self.kind or round_.status != "ready":
+        if (round_ is None or round_.kind != self.kind or round_.status != "ready"
+                or (round_.focus_cell is not None and not settings.fuori_campo_app)):
             return None
         return PublicEvent(
             key=self.key, item_id=round_.id, title=round_.title,
@@ -182,6 +186,9 @@ class GuessType:
 
         b = InlineKeyboardBuilder()
         if round_.status == "ready":
+            if settings.fuori_campo_app and self.kind == "guess":
+                b.button(text="🔎 Configura Fuori campo",
+                         url=focus_game.link((await message.bot.get_me()).username, item_id, setup=True))
             b.button(
                 text="▶️ Avvia ora",
                 callback_data=EventCb(
@@ -329,7 +336,7 @@ class GuessType:
         from handlers.guess import close_round
 
         ok, msg = await close_round(bot, db_session, item_id)
-        return StartResult(ok, "🏁 Round chiuso. Podio pubblicato." if ok else msg, alert=not ok)
+        return StartResult(ok, "🏁 Round chiuso." if ok else msg, alert=not ok)
 
     async def execute_scheduled(
         self, bot, session: AsyncSession, task: ScheduledTask, group_id: int

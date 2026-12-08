@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from PIL import Image, UnidentifiedImageError
 import pytest
 
+from services import telegram_photo
 from services import telephone_comparison as comparison
 
 
@@ -59,16 +60,16 @@ async def test_two_sources_produce_a_phone_width_preview_with_labels_and_no_crop
 
 @pytest.mark.parametrize("file_path,file_size", [(None, 1), ("photo", 9)])
 async def test_missing_and_oversize_metadata_rejected_before_stream(monkeypatch, file_path, file_size):
-    monkeypatch.setattr(comparison, "MAX_BYTES", 8)
+    monkeypatch.setattr(telegram_photo, "MAX_BYTES", 8)
     bot = SimpleNamespace(get_file=AsyncMock(return_value=SimpleNamespace(
         file_path=file_path, file_size=file_size,
     )))
     with pytest.raises(ValueError, match="missing or too large"):
-        await comparison._photo(bot, "fake")
+        await telegram_photo.download(bot, "fake")
 
 
 async def test_stream_limit_closes_download_even_if_size_metadata_is_missing(monkeypatch):
-    monkeypatch.setattr(comparison, "MAX_BYTES", 8)
+    monkeypatch.setattr(telegram_photo, "MAX_BYTES", 8)
     closed = []
 
     async def stream_content(**kwargs):
@@ -86,15 +87,15 @@ async def test_stream_limit_closes_download_even_if_size_metadata_is_missing(mon
         ),
     )
     with pytest.raises(ValueError, match="too large"):
-        await comparison._photo(bot, "fake")
+        await telegram_photo.download(bot, "fake")
     assert closed == [True]
 
 
 def test_comparison_rejects_bad_formats_and_pixel_budget(monkeypatch):
-    monkeypatch.setattr(comparison, "MAX_PIXELS", 100)
+    monkeypatch.setattr(telegram_photo, "MAX_PIXELS", 100)
     with pytest.raises(ValueError, match="dimensions"):
-        comparison._tile(picture((11, 10), "blue"))
+        telegram_photo.thumbnail(picture((11, 10), "blue"), (100, 100))
     with pytest.raises(UnidentifiedImageError):
-        comparison._tile(picture((10, 10), "blue", format="GIF"))
+        telegram_photo.thumbnail(picture((10, 10), "blue", format="GIF"), (100, 100))
     with pytest.raises(UnidentifiedImageError):
-        comparison._tile(b"not an image")
+        telegram_photo.thumbnail(b"not an image", (100, 100))

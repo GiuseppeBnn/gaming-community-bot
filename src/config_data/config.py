@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # Test rollout only. Images share the existing other/global caps, never a
     # second purse. Only fixed per-image pricing is admitted by the adapter.
     telephone_enabled: bool = False
+    # Named Telegram Mini App short name. Empty = no listener, buttons or launches.
+    fuori_campo_app: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_]{3,30})?$")
+    fuori_campo_bind: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"
     telephone_image_model: str = Field(
         default="black-forest-labs/flux-3-image-klein", min_length=3, max_length=128,
     )

@@ -24,6 +24,8 @@ async def create_tables() -> None:
 
 
 _MIGRATIONS: list[str] = [
+    "ALTER TABLE guess_rounds ADD COLUMN IF NOT EXISTS focus_cell INTEGER",
+    "ALTER TABLE guess_sessions ADD COLUMN IF NOT EXISTS focus_path VARCHAR(2) NOT NULL DEFAULT ''",
     # Telephone: bounded manual recovery, including already deployed tables.
     "ALTER TABLE telephone_games ADD COLUMN IF NOT EXISTS stage_attempts INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE telephone_games ADD COLUMN IF NOT EXISTS comparison_file_id TEXT",

@@ -154,7 +154,8 @@ async def list_playable(session: AsyncSession, kind: str) -> list[GuessRound]:
     at = now()
     return [
         r for r in rounds
-        if r.status == "running" and ((ends_at := deadline(r)) is None or at < ends_at)
+        if r.status == "running" and (r.focus_cell is None or settings.fuori_campo_app)
+        and ((ends_at := deadline(r)) is None or at < ends_at)
     ]
 
 
@@ -184,7 +185,7 @@ async def _sync_round_state(session: AsyncSession, round_id: int) -> None:
     """
     round_ = await session.get(GuessRound, round_id)
     if round_ is not None:
-        await session.refresh(round_, ["status", "started_at", "finished_at"])
+        await session.refresh(round_, ["status", "started_at", "finished_at", "focus_cell"])
 
 
 async def claim_close(session: AsyncSession, round_id: int) -> str | None:

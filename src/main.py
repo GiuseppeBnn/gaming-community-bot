@@ -251,6 +251,16 @@ async def main() -> None:
             logger.warning("Comandi admin di gruppo non registrati (group_id=%s)", group_id)
     logger.info("Comandi bot registrati.")
 
+    mini_app = None
+    if settings.fuori_campo_app:
+        from focus_web import start
+        try:
+            mini_app = await start(bot)
+        except OSError:
+            # A port conflict must not take the polling bot down or expose the original.
+            settings.fuori_campo_app = ""
+            logger.exception("Listener Fuori campo non disponibile: variante disattivata.")
+
     scheduler_task = asyncio.create_task(scheduler_loop(bot))
     backup_task = asyncio.create_task(backup_loop())
     catalog_task = asyncio.create_task(igdb_catalog.catalog_sync_loop())
@@ -260,6 +270,8 @@ async def main() -> None:
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        if mini_app is not None:
+            await mini_app.cleanup()
         background_tasks = (scheduler_task, backup_task, catalog_task, alert_task)
         for task in background_tasks:
             task.cancel()

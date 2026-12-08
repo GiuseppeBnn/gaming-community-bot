@@ -85,6 +85,26 @@ class _Msg:
         return "\n".join(self.texts)
 
 
+async def test_focus_setup_button_is_only_for_a_ready_photo_when_enabled(session, monkeypatch):
+    from config_data.config import settings
+    r = await _ready(session)
+    m = _Msg()
+    m.bot = _Bot()
+    async def urls():
+        await GuessType(kind=r.kind).render_detail(m, session, r.id)
+        return [b.url for row in m.markups[-1].inline_keyboard for b in row if b.url]
+    monkeypatch.setattr(settings, "fuori_campo_app", "")
+    assert not await urls()
+    monkeypatch.setattr(settings, "fuori_campo_app", "fuoricampo")
+    assert await urls() == [f"https://t.me/testbot/fuoricampo?startapp=setup_{r.id}"]
+    r.status = "running"
+    await session.flush()
+    assert not await urls()
+    r.status, r.kind, r.media_kind = "ready","sound","audio"
+    await session.flush()
+    assert not await urls()
+
+
 async def _ready(session, kind: str = "guess", **kw) -> GuessRound:
     fields = dict(
         title="T", answer="Doom", aliases=[], hints=[], max_attempts=3,

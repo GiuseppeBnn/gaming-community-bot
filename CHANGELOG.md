@@ -5,6 +5,9 @@ Modifiche rilevanti al bot. Formato ispirato a
 
 ## [Unreleased]
 
+- **Fuori campo** (pilot, spento per default): in una variante di Guess scegli dove
+  guardare nello screenshot e provi il titolo direttamente nella Mini App. Alla
+  chiusura il gruppo vede la soluzione e le prime piste scelte, senza nuovi premi.
 - Aldu’s Game: la card del gruppo resta sull’ultima pagina; lo storico si sfoglia in privato senza interrompere Guess the Game o Sound Quest.
 - Telefono senza fili: il finale mostra prima e dopo affiancati. **Com’è successo?**
   apre la catena in privato senza spostare la card del gruppo né spendere crediti AI.

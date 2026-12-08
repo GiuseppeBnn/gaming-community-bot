@@ -1,0 +1,7 @@
+# Optional test-only overlay. Terminate HTTPS on the host's reverse proxy.
+services:
+  bot:
+    environment:
+      FUORI_CAMPO_BIND: "0.0.0.0"  # Inside the container only; host binding stays local.
+    ports:
+      - "127.0.0.1:8086:8086"

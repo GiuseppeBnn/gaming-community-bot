@@ -99,6 +99,25 @@ async def _status(session, round_id: int) -> str:
     ).scalar_one()
 
 
+async def test_focus_launch_and_close_without_economy(session, round_, user_factory, monkeypatch):
+    round_.focus_cell = 0
+    bot = _Bot()
+    monkeypatch.setattr(lc.settings, "fuori_campo_app", "")
+    assert not (await lc.open_round(bot, session, round_.id))[0]
+    monkeypatch.setattr(lc.settings, "fuori_campo_app", "fuoricampo")
+    await session.commit()
+    assert (await lc.open_round(bot, session, round_.id))[0]
+    assert not bot.media and "Nessun premio" in bot.texts and "Doom" not in bot.texts
+    kb = bot.messages[-1][2]["reply_markup"].inline_keyboard
+    assert kb[0][0].url == f"https://t.me/testbot/fuoricampo?startapp=play_{round_.id}"
+    await _solve(session, round_, 7, user_factory)
+    coins = await _coins(session, 7)
+    assert (await lc.close_round(bot, session, round_.id))[0]
+    assert bot.media == [(-100_123, "FILE")] and "1 su 1" in bot.texts
+    assert await _coins(session, 7) == coins
+    assert not (await lc.close_round(bot, session, round_.id))[0]
+
+
 @pytest.mark.parametrize("kind", ["guess", "sound"])
 async def test_close_sends_every_ranking_page_after_payout(
     session, round_, user_factory, monkeypatch, kind,

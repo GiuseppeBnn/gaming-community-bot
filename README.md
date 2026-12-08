@@ -339,6 +339,10 @@ lo azzera per rigiocarlo.
 
 ### Guess The Game & Sound Quest
 
+Variante facoltativa su test: **[Fuori campo](docs/fuori-campo.md)**. Invece dello screenshot
+intero si parte da un dettaglio e si scelgono fino a due riquadri confinanti. Non cambia
+il Guess classico né Sound Quest. Disattivata per default.
+
 Due giochi «indovina», creati e gestiti solo dagli admin dall'hub **🎬 Eventi**. La creazione
 chiede **tre cose** — titolo, media (**foto** per Guess The Game, **audio** per Sound Quest) e
 risposta corretta — poi mostra una **scheda** con tutto il resto già compilato: tentativi,

@@ -82,6 +82,24 @@ class _Msg:
         return "\n".join(self.answers)
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_focus_legacy_link_never_sends_original(session, round_, monkeypatch, enabled):
+    from unittest.mock import AsyncMock
+    round_.focus_cell = 4
+    round_.status = "running"
+    await session.flush()
+    monkeypatch.setattr(pl.settings, "fuori_campo_app", "fuoricampo" if enabled else "")
+    m = _Msg()
+    m.bot.get_me = AsyncMock(return_value=types.SimpleNamespace(username="testbot"))
+    await pl.start_guess_session(m, session, AsyncMock(), round_.id)
+    assert not m.bot.media
+    assert not (await session.scalars(select(GuessSession))).all()
+    if enabled:
+        assert "?startapp=play_" in m.markups[0].inline_keyboard[0][0].url
+    else:
+        assert m.markups == [None] and "Fuori campo" not in m.said
+
+
 class _FrozenUserMsg(_Msg):
     """A message whose `from_user` cannot be reassigned.
 

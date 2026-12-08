@@ -200,8 +200,8 @@ async def _cached(session: AsyncSession, round_id: int, normalized: str) -> str 
     ).scalars().first()
 
 
-async def judge(session: AsyncSession, round_: GuessRound, raw_answer: str) -> Verdict:
-    """Decide one answer. Never commits; never lets the model's text out."""
+async def prepare(session: AsyncSession, round_: GuessRound, raw_answer: str) -> Verdict | str:
+    """Resolve locally, or return the normalized input still requiring the provider."""
     normalized = normalize(raw_answer)
     if not normalized:
         return Verdict(correct=False, source="shape")
@@ -219,10 +219,20 @@ async def judge(session: AsyncSession, round_: GuessRound, raw_answer: str) -> V
     if cached is not None:
         return Verdict(correct=cached == CORRECT, source="cache", same_series=cached == SERIES)
 
-    wrapped = f"{_CONTENT_OPEN}\n{normalized}\n{_CONTENT_CLOSE}"
+    return normalized
+
+
+async def resolve(prepared: Verdict | str, answer: str, round_id: int) -> Verdict:
+    if isinstance(prepared, Verdict):
+        return prepared
+    wrapped = f"{_CONTENT_OPEN}\n{prepared}\n{_CONTENT_CLOSE}"
     try:
-        match = await ai_service.judge_equivalence(build_prompt(round_.answer), wrapped)
+        match = await ai_service.judge_equivalence(build_prompt(answer), wrapped)
     except ai_service.AIServiceError as exc:
-        log.warning("Giudice irraggiungibile sul round %s: %s", round_.id, exc)
+        log.warning("Giudice irraggiungibile sul round %s: %s", round_id, exc)
         return Verdict(correct=False, source="unavailable", verified=False)
     return Verdict(correct=match == CORRECT, source="ai", same_series=match == SERIES)
+
+
+async def judge(session: AsyncSession, round_: GuessRound, raw_answer: str) -> Verdict:
+    return await resolve(await prepare(session, round_, raw_answer), round_.answer, round_.id)

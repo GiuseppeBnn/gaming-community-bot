@@ -25,7 +25,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
-from services import guess_judge, guess_service, schedule_service
+from services import focus_game, guess_judge, guess_service, schedule_service
 from utils import cooldown
 from utils.text import esc
 
@@ -187,6 +187,15 @@ async def start_guess_session(
         await message.answer(_EXPIRED_ENTRY)
         return
 
+    if round_.focus_cell is not None:
+        if not settings.fuori_campo_app:
+            await message.answer("Round non disponibile.")
+            return
+        kb = InlineKeyboardBuilder()
+        kb.button(text="🔎 Esamina il dettaglio",
+                  url=focus_game.link((await message.bot.get_me()).username, round_id))
+        await message.answer("Questo round si gioca in Fuori campo.", reply_markup=kb.as_markup())
+        return
     player_id = user_id if user_id is not None else message.from_user.id
     sess = await guess_service.start_or_resume(db_session, round_id, player_id)
     await db_session.commit()
@@ -250,7 +259,7 @@ async def fsm_answer(message: Message, db_session: AsyncSession, state: FSMConte
 
     round_id = (await state.get_data()).get("round_id")
     round_ = await guess_service.get_round(db_session, round_id) if round_id else None
-    if round_ is None or round_.status != "running":
+    if round_ is None or round_.status != "running" or round_.focus_cell is not None:
         await _end(message, state, "🏁 Questo round è chiuso.")
         return
 

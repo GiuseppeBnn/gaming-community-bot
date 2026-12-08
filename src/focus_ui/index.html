@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="it"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fuori campo · Alduino</title>
+<link rel="stylesheet" href="board.css">
+<script src="https://telegram.org/js/telegram-web-app.js?65"></script>
+<script defer src="board.js"></script>
+</head><body><main>
+<header><small>ALDUINO &nbsp;/&nbsp; SALA PROVE</small><h1>Fuori campo</h1></header>
+<h2 id="title"></h2><p id="description"></p><p id="guide"></p>
+<section id="board" aria-label="Screenshot diviso in nove riquadri"></section>
+<p id="status"></p><p role="status" id="notice">Apro il tabellone…</p>
+<form id="guess" hidden><label for="answer">Qual è il titolo del gioco?</label>
+<div><input id="answer" required maxlength="200" autocomplete="off" placeholder="Titolo del gioco">
+<button>Indovina</button></div></form>
+<section id="admin" hidden><button id="preview">Prova il primo sguardo</button>
+<button id="save">Usa questo dettaglio</button>
+<button id="classic">Torna a Guess classico</button></section>
+<button id="reload" hidden>Aggiorna il tabellone</button>
+</main></body></html>
