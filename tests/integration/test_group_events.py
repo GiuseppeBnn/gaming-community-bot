@@ -20,8 +20,11 @@ GROUP_ID = -100999
 BOT_ID = 42
 
 
-@pytest.fixture(autouse=True)
-def _env():
+@pytest.fixture(autouse=True, params=[False, True])
+def _env(request, monkeypatch):
+    from config_data.config import settings
+
+    monkeypatch.setattr(settings, "external_moderation", request.param)
     bg.invalidate_all()
     group_registry.set_runtime_group_id(GROUP_ID)
     yield

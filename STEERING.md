@@ -78,8 +78,9 @@ Campi importanti:
 - `groq_reasoning_effort: str` — default `"none"`, mandato **solo se non vuoto**. `qwen3.8` supporta reasoning opzionale: `none` lo disabilita esplicitamente, mentre il parser elimina eventuali `<think>…</think>` residui. È specifico del modello (`openai/gpt-oss-*` rifiuta `"none"`), quindi si cambia insieme a `GROQ_MODEL`; svuotarlo omette il campo
 - **OpenRouter**: `openrouter_api_key`; CSV `openrouter_chat_models` / `openrouter_fun_models` (default GLM 5.3 Flash); tetti di prezzo e cap persistente 5 USD invariati. I selettori legacy vengono ritirati e ignorati in modo compatibile; non esistono route runtime gratuite. Thinking chat `high`/2048 indipendente dal profilo standard `low`/1024, sempre prenotato insieme alla risposta
 - **Gioco segreto v2**: `twentyq_v2_enabled` resta **false** fino al rollout; Solo OpenRouter usa timeout 12 s, deadline 25 s e storia bounded 24 turni / 12.000 caratteri. I lane cap 4 USD (`twentyq`) + 1 USD (altre richieste) vivono dentro il cap globale di 5 USD. Le regole 20 Domande sono **legacy v1**.
-- **Contesto Alduino**: `alduino_capture_group_context`, `alduino_group_context_messages` / `_chars` limitano ciò che esce, `alduino_group_memory_rows` limita il rolling transcript locale. La cattura completa richiede privacy mode Telegram disabilitata
+- **Contesto Alduino**: `alduino_capture_group_context` abilita sia scrittura sia lettura del transcript ambientale; `alduino_group_context_messages` / `_chars` limitano ciò che esce, `alduino_group_memory_rows` limita il rolling transcript locale. La cattura completa richiede privacy mode Telegram disabilitata
 - `ai_cooldown_seconds: int` (default 10) — cooldown condiviso comandi AI/chat per non-admin
+- `external_moderation: bool = False` — delega delle azioni disciplinari per tutta l’istanza (§18).
 - `warn_mute_threshold: int` (default 3), `warn_ban_threshold: int` (default 5), `warn_mute_duration_seconds: int` (default 3600) — sistema warn admin
 - **XP quiz** (evento, uncapped): `quiz_xp_participation` (20, per ≥1 risposta), `quiz_xp_per_correct` (10, per risposta giusta), `quiz_xp_podium_first/second/third` (50/30/20, bonus podio)
 - **Premi quiz per-rango**: `quiz_default_first` (1000), `quiz_default_second` (500), `quiz_default_third` (250), `quiz_default_consolation` (100) — default suggeriti nella creazione; `quiz_participation_floor_ratio` (0.2) + `quiz_participation_floor_min` (25) → minimo garantito = `max(floor_min, round(consolation*ratio))` (limitato alla consolazione), condiviso da quiz e guess/sound
@@ -348,14 +349,12 @@ Implementato in **`handlers/errors.py`** (non in `main.py`, che è escluso dalla
 così è testabile: `tests/unit/test_error_handler.py`). Sul **Dispatcher**, non su un router,
 per coprire tutti i ~190 handler.
 
-Cosa fa: logga con `exc_info` più `user_id`/`username`/`chat_id`/`callback_data`/testo — l'obiettivo
-è che la riga di log basti da sola ad agire — poi risponde all'utente (alert sulle callback).
-Il contesto si ricava dal vero `Update` tramite il resolver di aiogram
-(`UserContextMiddleware.resolve_event_context`), non da `update.event_from_user`:
-quest'ultimo è una chiave DI, non un attributo. Il log include anche `update_id`;
-voti/inline senza messaggio vengono registrati senza inventare chat o inviare DM.
-I test usano modelli aiogram reali e attraversano anche `Dispatcher.feed_update`,
-verificando che l'eccezione originale resti nel log e il polling possa proseguire.
+Cosa fa: logga tipo di update, `update_id` tecnico e classe dell'errore, poi risponde
+all'utente (alert sulle callback). Esclude testo, dati callback, identificativi personali,
+stringa dell'eccezione e traceback anche per gli errori benigni. La classe rimane nel
+template per la deduplicazione degli alert (§26). Voti/inline senza messaggio vengono
+registrati senza inviare DM all’utente. I test usano modelli aiogram reali, attraversano
+`Dispatcher.feed_update` e verificano l'assenza di sentinelle sintetiche in log e alert.
 Senza di esso un'eccezione non gestita lasciava il bot **muto** e, sulle callback, il bottone con lo
 spinner appeso fino al timeout di Telegram.
 
@@ -1136,6 +1135,9 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
 - `GroupContextMiddleware` cattura prima del handler solo messaggi umani non-command nel gruppo
   effettivo e pota a `ALDUINO_GROUP_MEMORY_ROWS`; senza BotFather privacy mode disabilitata Telegram
   non consegna il traffico ordinario, quindi il sistema degrada al solo contesto visibile al bot.
+  Con `ALDUINO_CAPTURE_GROUP_CONTEXT=false` sono disabilitate anche le letture di righe
+  preesistenti nell’handler conversazionale. Le righe rimangono nel DB. Gli errori della
+  cattura scrivono solamente la classe dell’errore, senza parametri SQL o traceback.
 - Routing privacy: solo OpenRouter ZDR per ramo locale, dati live e transcript ambientale.
   La risposta chat resta ≤500 caratteri; i comandi one-shot restano ≤600 caratteri.
   Il factory structured è separato e costruisce soltanto OpenRouter. Nessun selettore
@@ -1172,6 +1174,21 @@ Strumenti admin per gestire un gruppo numeroso. **UX doppia:** comandi testuali 
 **File:** `services/admin_service.py` (DB), `services/moderation_service.py` (Telegram),
 `handlers/_targeting.py` (risoluzione target), `handlers/admin.py` (comandi + renderer pubblici +
 `apply_warning`), `handlers/admin_dashboard.py` + `keyboards/admin_dashboard_kb.py` (dashboard).
+
+### Delega della moderazione (`EXTERNAL_MODERATION`)
+
+Il default `false` conserva i percorsi disciplinari esistenti. Con `true` gli ingressi
+di `/ban`, `/sban`, `/kick`, `/mute`, `/unmute`, `/warn`, `/unwarn` terminano prima della
+risoluzione del bersaglio (in silenzio in gruppo, avviso neutro in privato). Le callback
+`act`/`ask`/`do` disciplinari vengono rifiutate anche da tastiere precedenti al rollout;
+`waiting_duration` e `waiting_reason` vengono cancellati prima della lettura dei dati FSM.
+`/warns` è consultabile in privato come storico locale. I pulsanti e le guide nascondono
+le azioni disabilitate; il menu Telegram usa `command_enabled` come già previsto.
+Valuta, XP, giochi e sync nativo `chat_member`/`User.is_banned` restano operativi.
+Il flag vale per l'intera istanza, anche da altre chat: attivarlo solo su un pilota
+con un unico gruppo moderato. Group Help gestisce solo cancellazioni spam/flood; lo staff
+usa Telegram per le sanzioni. Nessuna chiamata IA o coda aggiuntiva per la moderazione.
+La procedura manuale, l'attivazione e il rollback sono documentati in README.
 
 ### admin_service (DB-side, no-commit — §5)
 
@@ -1224,7 +1241,7 @@ Wrapper su Bot API che ritornano **`(success: bool, reason: str)`** con errori m
 
 - Comandi `@router.message(Command(...), IsAdminFilter())`. Flusso mutante: risolvi target → azione → `admin_service.log_action(...)` → **un solo `commit`** nell'handler → notifica best-effort al target in privato.
 - **Target**: `handlers/_targeting.resolve_target(message, session, args)` risolve in ordine reply → `text_mention` → `@username` → id numerico. Ritorna `tg_id`, `user` (riga DB o `None`), `display_name`, `remainder`. I comandi **valuta** richiedono `user is not None` (serve il wallet); la **moderazione** basta del `tg_id`.
-- **Chat di moderazione**: `message.chat.id` se in gruppo, altrimenti `settings.group_id` (errore se 0).
+- **Chat di moderazione**: `message.chat.id` se in gruppo, altrimenti `group_registry.get_group_id()` (errore se 0).
 - **Warn escalation** in `/warn`: a `warn_mute_threshold` → mute automatico; a `warn_ban_threshold` → ban automatico (entrambi loggati). La logica è estratta in `admin.apply_warning(bot, session, admin_id, target_id, chat_id, reason) -> (count, escalation_html)`, **condivisa** tra `/warn` e la dashboard (parità di comportamento + audit).
 
 ### 18.1 Dashboard `/admin` (`AdminCb`, prefisso `adm`)
@@ -1248,7 +1265,7 @@ UI completa a bottoni in `handlers/admin_dashboard.py`: gli admin fanno **tutto 
 - **Manda premi a più utenti** (`💰 Economia` → `🎯 Manda premi`, `AdminCb(action="massreward")`): scelta tipo (`key="xp"|"coins"`) → FSM `waiting_mass_amount` (importo) → **selettore membri a bottoni** (la stessa lista paginata di 👥 Utenti + 🔍 ricerca testuale via `waiting_mass_search`), **non** più una lista @username digitata. La selezione vive nello stato FSM come `mass_selected` (lista di `tg_id`, dedup, cap `_MAX_RECIPIENTS=100`): `mrpick` aggiunge un membro e chiede se selezionarne un altro (`mrmore key=yes|no`), `mrlist` naviga/torna alla lista, `mrsearch`/`fsm_mass_search` filtrano, `mrconfirm` mostra il riepilogo con tutti i nomi, `mrremlist`/`mrunpick` rimuovono, `mrsend` paga. `mrsend` con selezione vuota **non paga** (alert). Accredita a ogni membro selezionato (`economy_service.credit`/`xp_service.grant_xp admin_grant`), **un solo** `log_action` (`mass_credit`/`mass_xp`, detail «N destinatari»), DM best-effort. Utenti caricati per id esatto via `admin_service.get_users_by_ids` — mai fuzzy: è un percorso che paga.
 - **Classifica**: `lead` con switcher `lead_board` (riusa `handlers.leaderboard.render_board` + `lead_kb`).
 - **Gating**: ogni callback `AdminCb` con `IsAdminCallbackFilter` + **catch-all deny** con prefisso derivato da `AdminCb.__prefix__` in fondo al router;
-  azioni di moderazione disattivate se `group_id == 0`; guard self/target. `admin_dashboard.router` incluso
+  pulsanti di moderazione nascosti se `group_id == 0` o `settings.external_moderation`; guard self/target. `admin_dashboard.router` incluso
   dopo `admin.router` in `main.py`.
 - **Callback tipizzata** (≤ 64 byte): `AdminCb(action: str, key: str | None = None, item_id: int | None = None)`,
   prefisso `adm`. Le azioni semplici sono `home|stats|lead|audit|help|close|bets|econ|airdrop|xpairdrop|search`;
@@ -2109,7 +2126,7 @@ Il volume `./backups:/app/backups` (compose) persiste gli artefatti tra i restar
     > **Ultimi due siti della stessa forma, chiusi.** `xp_service.airdrop_xp` era il read-modify-write più largo del bot — leggeva tutti gli utenti e riscriveva totali assoluti, quindi ogni XP concesso nel frattempo (un quiz che chiude, una scommessa che si risolve) spariva senza traccia; ora è **un solo `UPDATE` relativo**, col tier ricalcolato da una select **per colonna** e raggruppato per tier di destinazione (una manciata di statement, non uno per utente). `quiz_service.reset_quiz` leggeva lo stato da una **entità** sotto `FOR UPDATE` e ora lo legge come **colonna** sotto lock; le sue scritture restano mutazioni ORM **apposta**, perché assegnano solo costanti (mai delta) e sono quindi corrette anche su un'istanza stale — è ciò che permette a `cb_reset` di ri-renderizzare il dettaglio senza ricaricare. Di conseguenza **`get_quiz` non ha più `for_update`**: era senza chiamanti, e lasciarlo disponibile invitava a rifare esattamente questo errore.
     >
     > **Queste due si misurano senza Postgres.** Una scrittura SQL emessa nella stessa sessione è invisibile alla identity map **esattamente quanto** il commit di un'altra transazione: `update(...).values(xp=User.xp + 500).execution_options(synchronize_session=False)` rende l'istanza in memoria bugiarda, e la gara si riproduce con una sessione sola. Vale per ogni difetto la cui causa è la **cache stale** (non per i lost update veri, che restano appannaggio di `TEST_PG_URL`). Utile quando Docker non c'è.
-23. **Moderazione**: ogni azione (comando o dashboard) passa dal guard **self/bot-target** (`admin._guard_mod_target` / `admin_dashboard._mod_guard`, basato su `message.bot.id`, niente `get_me()`).
+23. **Moderazione**: `EXTERNAL_MODERATION=true` blocca tutte le mutazioni disciplinari avviate dall’istanza, prima di target/FSM, incluse callback obsolete e revoche. La sync nativa resta attiva (§18). Ogni azione abilitata (comando o dashboard) passa dal guard **self/bot-target** (`admin._guard_mod_target` / `admin_dashboard._mod_guard`, basato su `message.bot.id`, niente `get_me()`).
 24. **Backup/export** (§25): tutto in **streaming** (mai un dataset intero in RAM — il bot è cappato a 300 MB), scritture **atomiche** (`utils.atomic_io`: tmp+fsync+replace; archivio chat = membri gzip concatenati con manifest + recovery-truncate). Il `backup_loop` e i comandi non devono **mai** bloccare l'event loop né far crashare il bot (loop in `try/except` totale). L'archivio chat è **opt-in** (creds Telethon assenti ⇒ disattivo); la cronologia si legge **solo** via MTProto/Telethon (la Bot API non può). La `TELEGRAM_SESSION` è una credenziale sensibile: solo `.env`, mai committata.
 25. **Nuovi tipi-evento solo via registro** (`handlers/event_types`, §18.2): si implementa una spec `EventType` e la si registra in `register_builtin()`. **Vietato** ramificare per tipo in `cb_start_now`/`cb_close`/`cb_type`/`execute_task` o reintrodurre dict tipo→handler (`_TYPE_LABEL`/`_RENDER`). Le spec **non committano** (§5): committa il chiamante.
     > Verificato sul campo: Guess The Game e Sound Quest sono entrati **senza toccare né `events.py` né `schedule.py`** — una spec parametrizzata (`GuessType(kind=…)`) e due righe in `register_builtin`. Quando due tipi differiscono solo per etichette e per un media, si **parametrizza la spec** invece di scriverne due: sono percorsi che pagano monete, e due copie sono due posti dove correggere lo stesso bug.
@@ -2435,11 +2452,11 @@ WARNING se nessun provider risponde. Il breaker dura 900 s per 400/401/403/404,
    **contano** e si riportano col drain successivo.
 3. **Le ripetizioni si deduplicano per template + tipo di eccezione**, non per messaggio
    formattato: «Annuncio round %s fallito» è un guasto solo, che riguardi il round 7 o l'8.
-   Il tipo di eccezione entra nella chiave perché i logger catch-all (`handlers.errors`,
-   `aiogram.event`) usano **un solo** template per ogni guasto che vedranno mai: raggruppare
-   sul solo template seppellirebbe un secondo bug scorrelato come se fosse una ripetizione del
-   primo, e il suo traceback non lo vedrebbe nessuno. Finestra 300 s, e le soppresse si
-   riportano — non si buttano.
+   Il tipo di eccezione entra nella chiave per distinguere errori diversi dei logger
+   catch-all. `handlers.errors` e `middlewares.group_context` inseriscono la classe nel
+   template, così la deduplicazione funziona anche senza `exc_info` sensibile. Altri log
+   e le librerie esterne possono ancora includere contenuti o traceback. Finestra 300 s,
+   e le soppresse si riportano.
 
 **Limiti accettati, non difetti aperti:** N admin = N messaggi; riceve solo chi ha già
 avviato il bot in privato (lo stesso limite di `main.py`, dove i comandi admin si

@@ -80,6 +80,17 @@ _XP_AUDIT = ("xp_grant", "xp_set", "xp_airdrop", "mass_xp")
 # Helpers
 # ---------------------------------------------------------------------------
 
+EXTERNAL_MODERATION_NOTICE = "La moderazione è gestita dallo staff tramite Telegram."
+
+
+async def _skip_external_moderation(message: Message) -> bool:
+    if not settings.external_moderation:
+        return False
+    if message.chat.type == ChatType.PRIVATE:
+        await message.reply(EXTERNAL_MODERATION_NOTICE)
+    return True
+
+
 def _mod_chat_id(message: Message) -> int | None:
     """The chat to moderate: the current group, or the effective GROUP_ID."""
     if message.chat.type in _GROUP_TYPES:
@@ -322,6 +333,8 @@ async def _guard_mod_target(message: Message, target: ResolvedTarget) -> int | N
 
 @router.message(Command("ban"), IsAdminFilter())
 async def cmd_ban(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -350,6 +363,8 @@ async def cmd_ban(message: Message, command: CommandObject, db_session: AsyncSes
 
 @router.message(Command("sban"), IsAdminFilter())
 async def cmd_sban(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -374,6 +389,8 @@ async def cmd_sban(message: Message, command: CommandObject, db_session: AsyncSe
 
 @router.message(Command("kick"), IsAdminFilter())
 async def cmd_kick(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -397,6 +414,8 @@ async def cmd_kick(message: Message, command: CommandObject, db_session: AsyncSe
 
 @router.message(Command("mute"), IsAdminFilter())
 async def cmd_mute(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -431,6 +450,8 @@ async def cmd_mute(message: Message, command: CommandObject, db_session: AsyncSe
 
 @router.message(Command("unmute"), IsAdminFilter())
 async def cmd_unmute(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -500,6 +521,8 @@ async def apply_warning(
 
 @router.message(Command("warn"), IsAdminFilter())
 async def cmd_warn(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -527,14 +550,17 @@ async def cmd_warn(message: Message, command: CommandObject, db_session: AsyncSe
 
 @router.message(Command("warns"), IsAdminFilter())
 async def cmd_warns(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if settings.external_moderation and message.chat.type != ChatType.PRIVATE:
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
     warns = await admin_service.active_warnings(db_session, target.tg_id)
+    prefix = "📋 Storico locale\n" if settings.external_moderation else ""
     if not warns:
-        await message.reply(f"✅ {target.display_name} non ha warn attivi.")
+        await message.reply(f"{prefix}✅ {target.display_name} non ha warn attivi.")
         return
-    lines = [f"⚠️ <b>Warn attivi di {target.display_name}: {len(warns)}</b>\n"]
+    lines = [f"{prefix}⚠️ <b>Warn attivi di {target.display_name}: {len(warns)}</b>\n"]
     for i, w in enumerate(warns, 1):
         when = w.created_at.strftime("%d/%m %H:%M")
         reason = f" — <i>{esc(w.reason)}</i>" if w.reason else ""
@@ -544,6 +570,8 @@ async def cmd_warns(message: Message, command: CommandObject, db_session: AsyncS
 
 @router.message(Command("unwarn"), IsAdminFilter())
 async def cmd_unwarn(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
+    if await _skip_external_moderation(message):
+        return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
@@ -699,6 +727,15 @@ async def render_audit(db_session: AsyncSession, target_tg_id: int | None = None
 
 
 def render_panel_help() -> str:
+    moderation = (
+        "🛡️ <b>Moderazione delegata</b>\n"
+        "/warns (storico locale, solo in privato)\n\n"
+        if settings.external_moderation else
+        "🛡️ <b>Moderazione</b> (reply o @u/ID)\n"
+        "/ban /sban /kick · /mute [10m] /unmute\n\n"
+        "⚠️ <b>Warn</b>\n"
+        "/warn [motivo] · /warns · /unwarn\n\n"
+    )
     return (
         "❓ <b>Comandi admin</b>\n\n"
         "💰 <b>Valuta</b>\n"
@@ -706,10 +743,7 @@ def render_panel_help() -> str:
         "/airdrop &lt;n&gt; · /saldo_di @u\n\n"
         "⚡ <b>XP</b>\n"
         "/dai_xp @u &lt;n&gt; · /set_xp @u &lt;n&gt;\n\n"
-        "🛡️ <b>Moderazione</b> (reply o @u/ID)\n"
-        "/ban /sban /kick · /mute [10m] /unmute\n\n"
-        "⚠️ <b>Warn</b>\n"
-        "/warn [motivo] · /warns · /unwarn\n\n"
+        f"{moderation}"
         "📊 <b>Info</b>\n"
         "/info /saldo_di · /cerca &lt;testo&gt; · /classifica · /stats · /audit"
     )

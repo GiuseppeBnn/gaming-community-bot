@@ -413,9 +413,8 @@ async def cb_unhandled(callback: CallbackQuery) -> None:
     forever. Hence the WARNING: it reaches the admins through utils.alerts
     (STEERING §26), so a button that quietly stops working reports itself.
 
-    The `%s` is deliberate, not style: utils.alerts deduplicates on the message
-    *template*, so an f-string would turn every stale click into its own alert
-    and drown the channel meant to protect us.
+    Keep the warning fixed for deduplication. Callback data can include user
+    IDs and arbitrary input that must stay out of logs and admin alerts.
     """
-    log.warning("Unhandled callback: %s", callback.data)
+    log.warning("Unhandled callback")
     await callback.answer(_UNHANDLED_CALLBACK)

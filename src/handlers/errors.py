@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import logging
 
-from aiogram.dispatcher.middlewares.user_context import UserContextMiddleware
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ErrorEvent
+from aiogram.types.update import UpdateTypeLookupError
 
 log = logging.getLogger(__name__)
 
@@ -67,15 +67,17 @@ async def on_error(event: ErrorEvent) -> bool:
     message = update.message or (
         update.callback_query.message if update.callback_query else None
     )
-    # `event_from_user` is middleware data, NOT an Update attribute. Reuse
-    # aiogram's resolver so callbacks identify the clicker (not the bot), and
-    # poll answers / inline queries / senderless updates remain safe too.
-    context = UserContextMiddleware.resolve_event_context(update)
-    user = context.user
-    callback_data = update.callback_query.data if update.callback_query else None
+    try:
+        update_type = update.event_type
+    except UpdateTypeLookupError:
+        update_type = "unknown"
+    # Keep the error class in the template for alert deduplication, without
+    # retaining the exception or its potentially sensitive traceback.
+    error_type = type(event.exception).__name__
+    details = f"error_type={error_type} | update_type=%s update_id=%s"
 
     if _is_benign(event.exception):
-        log.debug("Benign Telegram rejection on callback %s: %s", callback_data, event.exception)
+        log.debug(f"Benign Telegram rejection | {details}", update_type, update.update_id)
         # Still stop the button's spinner, or the UI looks stuck.
         if update.callback_query is not None:
             try:
@@ -84,17 +86,7 @@ async def on_error(event: ErrorEvent) -> bool:
                 pass
         return True
 
-    log.exception(
-        "Unhandled exception in handler | update_id=%s user_id=%s username=%s chat_id=%s "
-        "callback_data=%s text=%r",
-        update.update_id,
-        user.id if user else None,
-        user.username if user else None,
-        context.chat_id,
-        callback_data,
-        (update.message.text[:120] if update.message and update.message.text else None),
-        exc_info=event.exception,
-    )
+    log.error(f"Unhandled exception in handler | {details}", update_type, update.update_id)
 
     # Telling the user is best-effort: the failure may itself be the send path
     # (bot blocked, chat gone), and a raise here would replace a logged bug with
