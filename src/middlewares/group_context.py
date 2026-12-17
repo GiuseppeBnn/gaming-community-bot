@@ -72,5 +72,5 @@ class GroupContextMiddleware(BaseMiddleware):
         except IntegrityError:
             # Duplicate Telegram delivery/edit: the original row is enough.
             return
-        except SQLAlchemyError:
-            log.exception("Memoria chat di Alduino non aggiornata; continuo senza bloccare l'update.")
+        except SQLAlchemyError as exc:
+            log.error(f"Alduino group memory capture failed: {type(exc).__name__}")

@@ -668,3 +668,48 @@ class TestRendering:
         assert "+500🪙" in rendered
         assert "+50 XP" in rendered
         assert "ban" in rendered.lower()
+
+
+@pytest.mark.parametrize("name", ["ban", "sban", "kick", "mute", "unmute", "warn", "unwarn"])
+@pytest.mark.parametrize("chat_type", ["supergroup", "private", "group"])
+async def test_external_moderation_blocks_commands_before_target_resolution(
+    name, chat_type, session, user_factory, monkeypatch
+):
+    monkeypatch.setattr(admin.settings, "external_moderation", True, raising=False)
+    monkeypatch.setattr(admin.group_registry, "get_group_id", lambda: GROUP_ID)
+    await user_factory(tg_id=TARGET_ID, username="mario", is_banned=name == "sban")
+    await admin.admin_service.add_warning(session, TARGET_ID, GROUP_ID, ADMIN_ID, "storico")
+    await session.commit()
+    message = _FakeMessage(chat_type=chat_type)
+    message.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=TARGET_ID))
+    if chat_type == "group":
+        message.chat.id = -100456
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Target resolution must not run")
+
+    monkeypatch.setattr(admin, "resolve_target", forbidden)
+    await getattr(admin, f"cmd_{name}")(message, _cmd("@mario motivo"), session)
+
+    assert not (message.bot.banned or message.bot.unbanned or message.bot.restricted or message.bot.sent)
+    assert await _audit(session) == []
+    assert await admin.admin_service.active_warning_count(session, TARGET_ID) == 1
+    assert await session.scalar(select(User.is_banned).where(User.tg_id == TARGET_ID)) is (name == "sban")
+    if chat_type == "private":
+        assert "moderazione" in message.said.lower()
+    else:
+        assert message.said == ""
+
+
+async def test_external_moderation_warns_is_private_local_history(session, user_factory, monkeypatch):
+    monkeypatch.setattr(admin.settings, "external_moderation", True, raising=False)
+    await user_factory(tg_id=TARGET_ID, username="mario")
+    empty = await _run(admin.cmd_warns, "@mario", session=session, chat_type="private")
+    assert "storico locale" in empty.said.lower()
+    await admin.admin_service.add_warning(session, TARGET_ID, GROUP_ID, ADMIN_ID, "storico")
+    await session.commit()
+    group = await _run(admin.cmd_warns, "@mario", session=session)
+    private = await _run(admin.cmd_warns, "@mario", session=session, chat_type="private")
+    assert group.said == ""
+    assert "storico locale" in private.said.lower() and "storico" in private.said
+    assert await _audit(session) == []

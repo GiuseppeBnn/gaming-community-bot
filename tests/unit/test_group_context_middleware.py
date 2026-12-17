@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from utils import alerts
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -81,9 +84,9 @@ async def test_commands_bots_private_and_other_groups_are_ignored(monkeypatch):
     assert calls == 0
 
 
-async def test_storage_failure_and_disabled_capture_never_block_update(monkeypatch):
-    async def broken(*args, **kwargs):
-        raise SQLAlchemyError("db")
+async def test_storage_failure_and_disabled_capture_never_block_update(monkeypatch, caplog):
+    sentinel = "RISERVATO_MEMORIA_TEST"
+    broken = AsyncMock(side_effect=SQLAlchemyError(sentinel))
 
     async def handler(event, data):
         return 42
@@ -92,7 +95,23 @@ async def test_storage_failure_and_disabled_capture_never_block_update(monkeypat
     monkeypatch.setattr(middleware, "async_session_maker", lambda: Factory(Session()))
     monkeypatch.setattr(middleware.group_context, "record_message", broken)
     instance = middleware.GroupContextMiddleware()
-    assert await instance(handler, SimpleNamespace(message=_message()), {}) == 42
+    event = SimpleNamespace(message=_message(text=sentinel))
+    assert await instance(handler, event, {}) == 42
+    record = next(r for r in caplog.records if r.name == middleware.__name__)
+    assert record.exc_info is None
+    assert sentinel not in caplog.text and "SQLAlchemyError" in caplog.text
+    formatted = alerts.format_alert(record)
+    assert sentinel not in formatted
+    monkeypatch.setattr(alerts.settings, "admin_ids", [987])
+    bot = SimpleNamespace(send_message=AsyncMock())
+    alerts.reset()
+    try:
+        alerts.TelegramAlertHandler().emit(record)
+        assert await alerts.drain(bot) == 1
+        bot.send_message.assert_awaited_once_with(987, formatted, parse_mode=None)
+    finally:
+        alerts.reset()
 
     monkeypatch.setattr(middleware.settings, "alduino_capture_group_context", False)
-    assert await instance(handler, SimpleNamespace(message=_message()), {}) == 42
+    assert await instance(handler, event, {}) == 42
+    broken.assert_awaited_once()

@@ -1376,3 +1376,76 @@ class TestBetsShortcut:
         await ad.cb_bets(callback, session)
 
         assert callback.message.answers
+
+
+@pytest.mark.parametrize("route", ["act", "ask", "do"])
+@pytest.mark.parametrize("action", ["ban", "sban", "kick", "mute", "unmute", "warn", "unwarn"])
+async def test_external_moderation_refuses_old_buttons(route, action, session, user_factory, monkeypatch):
+    from config_data.config import settings
+
+    monkeypatch.setattr(settings, "external_moderation", True)
+    monkeypatch.setattr(ad.group_registry, "get_group_id", lambda: -100123)
+    await user_factory(tg_id=TARGET_ID, is_banned=action == "sban")
+    await ad.admin_service.add_warning(session, TARGET_ID, -100123, ADMIN_ID, "storico")
+    await session.commit()
+    state = await _armed("credit")
+    data = AdminCb(action=route, key=action, item_id=TARGET_ID)
+    cb = _FakeCallback(data.pack())
+    cb.bot = cb.message.bot = _ModBot()
+    if route == "act":
+        await ad.cb_act(cb, data, state)
+    elif route == "ask":
+        await ad.cb_ask(cb, data)
+    else:
+        await ad.cb_do(cb, data, state, session)
+    assert cb.alerts and "moderazione" in cb.alerts[0].lower()
+    assert await state.get_state() == ad.AdminPanelStates.waiting_amount
+    assert await state.get_data() == {"action": "credit", "target_tg_id": TARGET_ID}
+    assert not (cb.bot.banned or cb.bot.unbanned or cb.bot.restricted or cb.bot.sent)
+    assert await _audit(session) == []
+    assert await ad.admin_service.active_warning_count(session, TARGET_ID) == 1
+    assert await session.scalar(select(User.is_banned).where(User.tg_id == TARGET_ID)) is (action == "sban")
+
+
+@pytest.mark.parametrize("action,handler,step", [
+    ("mute", ad.fsm_duration, ad.AdminPanelStates.waiting_duration),
+    ("warn", ad.fsm_reason, ad.AdminPanelStates.waiting_reason),
+])
+async def test_external_moderation_clears_old_fsm(action, handler, step, session, user_factory, monkeypatch):
+    from config_data.config import settings
+
+    monkeypatch.setattr(settings, "external_moderation", True)
+    monkeypatch.setattr(ad.group_registry, "get_group_id", lambda: -100123)
+    await user_factory(tg_id=TARGET_ID)
+    state = await _armed(action)
+    await state.set_state(step)
+    message = _FakeMessage("10m", bot=_ModBot())
+    await handler(message, state, session)
+    assert await state.get_state() is None and await state.get_data() == {}
+    assert "moderazione" in message.answers[0].lower()
+    assert not (message.bot.banned or message.bot.unbanned or message.bot.restricted or message.bot.sent)
+    assert await _audit(session) == []
+    assert await ad.admin_service.active_warning_count(session, TARGET_ID) == 0
+    assert await session.scalar(select(User.is_banned).where(User.tg_id == TARGET_ID)) is False
+
+
+@pytest.mark.parametrize("external", [False, True])
+async def test_external_moderation_dashboard_keeps_coins_and_xp(external, session, user_factory, monkeypatch):
+    from config_data.config import settings
+
+    monkeypatch.setattr(settings, "external_moderation", external)
+    monkeypatch.setattr(ad.group_registry, "get_group_id", lambda: -100123)
+    await user_factory(tg_id=TARGET_ID, coins=100)
+    _, keyboard = await ad.render_user_detail(_ModBot(), session, TARGET_ID)
+    keys = {AdminCb.unpack(b.callback_data).key for row in keyboard.inline_keyboard for b in row}
+    assert {"credit", "debit", "setbal", "xpgrant", "xpset"} <= keys
+    assert ("warn" in keys) is not external
+    assert ("unwarn" in keys) is not external
+    for action in ("credit", "xpgrant"):
+        data = AdminCb(action="act", key=action, item_id=TARGET_ID)
+        state = _state()
+        await ad.cb_act(_FakeCallback(data.pack()), data, state)
+        await ad.fsm_amount(_FakeMessage("50", bot=_ModBot()), state, session)
+    assert await _coins(session, TARGET_ID) == 150
+    assert await _xp(session, TARGET_ID) == 50
+    assert {row.action_type for row in await _audit(session)} == {"credita", "xp_grant"}

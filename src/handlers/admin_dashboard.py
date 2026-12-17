@@ -32,10 +32,13 @@ from aiogram.types import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config_data.config import settings
 from database.models import TransactionType, Wallet
 from exceptions.economy import InsufficientFundsError, WalletNotFoundError
 from filters.admin_filter import IsAdminCallbackFilter, IsAdminFilter
-from handlers.admin import apply_warning, render_audit, render_panel_help, render_stats
+from handlers.admin import (
+    EXTERNAL_MODERATION_NOTICE, apply_warning, render_audit, render_panel_help, render_stats,
+)
 from handlers.admin_betting import _show_event_list
 from handlers.callbacks import AdminCb
 from handlers.leaderboard import render_board_page
@@ -623,9 +626,21 @@ async def cb_user(
 # Per-user actions
 # ---------------------------------------------------------------------------
 
+_DISCIPLINARY_ACTIONS = ("ban", "sban", "kick", "mute", "unmute", "warn", "unwarn")
+
+
+async def _skip_external_moderation(callback: CallbackQuery, action: str | None) -> bool:
+    if settings.external_moderation and action in _DISCIPLINARY_ACTIONS:
+        await callback.answer(EXTERNAL_MODERATION_NOTICE, show_alert=True)
+        return True
+    return False
+
+
 @router.callback_query(AdminCb.filter(F.action == "act"), IsAdminCallbackFilter())
 async def cb_act(callback: CallbackQuery, callback_data: AdminCb, state: FSMContext) -> None:
     action = callback_data.key
+    if await _skip_external_moderation(callback, action):
+        return
     tg_id = callback_data.item_id
     if action is None or tg_id is None:
         await callback.answer()
@@ -671,6 +686,8 @@ async def cb_act(callback: CallbackQuery, callback_data: AdminCb, state: FSMCont
 @router.callback_query(AdminCb.filter(F.action == "ask"), IsAdminCallbackFilter())
 async def cb_ask(callback: CallbackQuery, callback_data: AdminCb) -> None:
     action = callback_data.key
+    if await _skip_external_moderation(callback, action):
+        return
     tg_id = callback_data.item_id
     if action is None or tg_id is None:
         await callback.answer()
@@ -692,6 +709,8 @@ async def cb_do(
     callback: CallbackQuery, callback_data: AdminCb, state: FSMContext, db_session: AsyncSession
 ) -> None:
     action = callback_data.key
+    if await _skip_external_moderation(callback, action):
+        return
     tg_id = callback_data.item_id
     if action is None or tg_id is None:
         await callback.answer()
@@ -842,6 +861,11 @@ async def fsm_amount(message: Message, state: FSMContext, db_session: AsyncSessi
 
 @router.message(AdminPanelStates.waiting_duration, IsAdminFilter(), ~F.text.startswith("/"))
 async def fsm_duration(message: Message, state: FSMContext, db_session: AsyncSession) -> None:
+    if settings.external_moderation:
+        await state.clear()
+        if message.chat.type == ChatType.PRIVATE:
+            await message.answer(EXTERNAL_MODERATION_NOTICE)
+        return
     data = await state.get_data()
     tg_id = data["target_tg_id"]
     guard = _mod_guard(message.from_user.id, tg_id, message.bot.id)
@@ -874,6 +898,11 @@ async def fsm_duration(message: Message, state: FSMContext, db_session: AsyncSes
 
 @router.message(AdminPanelStates.waiting_reason, IsAdminFilter(), ~F.text.startswith("/"))
 async def fsm_reason(message: Message, state: FSMContext, db_session: AsyncSession) -> None:
+    if settings.external_moderation:
+        await state.clear()
+        if message.chat.type == ChatType.PRIVATE:
+            await message.answer(EXTERNAL_MODERATION_NOTICE)
+        return
     data = await state.get_data()
     tg_id = data["target_tg_id"]
     guard = _mod_guard(message.from_user.id, tg_id, message.bot.id)
@@ -959,7 +988,7 @@ async def render_user_detail(bot, db_session: AsyncSession, tg_id: int):
         f"{status_line}\n\n"
         "Scegli un'azione:"
     )
-    return text, user_detail_kb(tg_id, group_id != 0)
+    return text, user_detail_kb(tg_id, group_id != 0 and not settings.external_moderation)
 
 
 async def _show_detail_cb(callback: CallbackQuery, db_session: AsyncSession, tg_id: int) -> None:

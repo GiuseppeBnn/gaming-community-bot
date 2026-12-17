@@ -429,15 +429,16 @@ async def _generate_alduino_reply(
             if parent is None:
                 parent = await alduino_chat.find_parent(db_session, message.chat.id, target_id)
             live_context = await _live_context(db_session)
-            ambient_context = group_context.render_context(await group_context.recent_messages(
-                db_session,
-                group_id=message.chat.id,
-                exclude_message_id=getattr(message, "message_id", None),
-            ))
+            if settings.alduino_capture_group_context:
+                ambient_context = group_context.render_context(await group_context.recent_messages(
+                    db_session,
+                    group_id=message.chat.id,
+                    exclude_message_id=getattr(message, "message_id", None),
+                ))
             await db_session.commit()
-        except Exception:  # noqa: BLE001 — live context is optional by design
+        except Exception as exc:  # noqa: BLE001 — live context is optional by design
             await db_session.rollback()
-            logger.exception("Contesto DB di Alduino non disponibile: continuo senza memoria live.")
+            logger.error("Alduino live context unavailable (%s)", type(exc).__name__)
             parent = None
             live_context = ""
             ambient_context = ""
@@ -496,11 +497,11 @@ async def _record_sent_reply(
             reply=result,
         )
         await db_session.commit()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         await db_session.rollback()
         # The user already received a valid response. Report loss of continuity
         # operationally, but never replace that success with an error in chat.
-        logger.exception("Turno Alduino inviato ma non memorizzato.")
+        logger.error("Alduino reply persistence failed (%s)", type(exc).__name__)
 
 
 @router.message(
@@ -543,9 +544,9 @@ async def reply_to_alduino(
             db_session, message.chat.id, getattr(target, "message_id", None),
         )
         await db_session.commit()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         await db_session.rollback()
-        logger.exception("Tipo di messaggio Alduino non verificabile: ignoro il reply automatico.")
+        logger.error("Alduino reply eligibility check failed (%s)", type(exc).__name__)
         raise SkipHandler() from None
     if parent is None:
         raise SkipHandler()

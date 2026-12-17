@@ -210,7 +210,104 @@ accumulo di versioni). Aggiorna **solo** il `bot` (scope via label
 | `/gestisci_aldusgame` | Gestione privata delle partite di Alduino; `/aldusgame` rimane dedicato al gioco anche per gli admin |
 | `/immagine <descrizione>` | Solo con `TELEPHONE_ENABLED=true`: test admin del generatore, 1–150 caratteri, senza creare eventi; accetta anche `/Immagine` |
 
-> Gli admin possono fare **tutto da `/admin` con i soli bottoni**, senza digitare comandi.
+> Gli admin possono usare le azioni disponibili da **`/admin` con i soli bottoni**, senza digitare comandi.
+
+### Moderazione delegata (pilota)
+
+`EXTERNAL_MODERATION=false` è il default. Con `true` Alduino ignora nel gruppo
+`/ban`, `/sban`, `/kick`, `/mute`, `/unmute`, `/warn` e `/unwarn`. Risponde con
+un avviso solo se usati in privato. Blocca i relativi pulsanti già inviati e annulla i
+wizard di mute/warn al successivo input. I nuovi menu omettono le azioni
+bloccate. `/warns` consulta in privato lo storico locale dei warn ancora attivi.
+I ban e gli sban fatti tramite Telegram continuano a sincronizzare il ban locale.
+La delega vale per **tutta l'istanza**, comprese altre chat e DM. Se l'istanza
+modera più gruppi, rinviare l'attivazione fino alla separazione dell'ambito.
+
+#### Configurazione manuale a cura dello staff
+
+1. Annotare permessi e filtri attuali. Verificare che Rose e gli altri bot ausiliari
+   siano inattivi come moderatori. Durante il passaggio usare le azioni native
+   Telegram per richiami, rimozioni, mute, ban e revoche. Evitare i comandi
+   condivisi `/warn` e `/ban`. Mantenere Alduino amministratore del gruppo per
+   ricevere gli update `chat_member` e sincronizzare i ban nativi.
+2. In un canale di assistenza separato dal LOG, aprire **Impostazioni → Messaggi
+   diretti** e abilitarli gratuitamente. Affidare la gestione a un referente e a
+   un sostituto. Verificare chi può leggere la casella, incluso il proprietario.
+   Se la persona protetta riceve le segnalazioni, scegliere un canale gestito da
+   altri o il contatto diretto del moderatore. Nessun bot deve poter leggere la
+   casella. Provare il link `https://t.me/<username_canale>?direct` con lo username
+   reale, da un account ordinario su telefono e desktop.
+3. Fissare questo messaggio nel gruppo, collegando «Scrivi in privato» al link
+   verificato o al contatto diretto scelto.
+
+   > **Hai bisogno di aiuto?** Scrivi in privato alla moderazione. Basta il link al
+   > messaggio, se disponibile. Per un pericolo immediato scrivi URGENTE. Puoi
+   > chiedere di ricevere solo l'esito, senza citazioni.
+
+   Se il messaggio è sparito, è sufficiente indicare ora e argomento approssimativi.
+   Il referente conferma la presa in carico nella conversazione privata. Durante
+   il turno il sostituto controlla le urgenze senza risposta dopo 5 minuti.
+   Evitare inoltri automatici e rimuovere le copie controllabili entro 7 giorni
+   dalla chiusura del caso. Prima del lancio, con Alduino assente dal gruppo di prova
+   e provider indisponibile, inviare una segnalazione sintetica. Verificare ricezione
+   entro 60 secondi, nessuna copia all'escluso e risposta umana entro 5 minuti.
+   In caso di insuccesso correggere i destinatari o passare al contatto diretto.
+4. In Group Help, unico moderatore esterno, aprire `/impostazioni` → **Antispam**
+   e **Antiflood**. Verificare che Group Help abbia il permesso di cancellare
+   messaggi. Scegliere solo cancellazioni mirate di spam/flood, disattivando
+   ogni regola che preveda anche warn, mute, kick o ban. Lasciare spenti captcha,
+   blacklist automatica, warn automatici e filtri aggressivi sovrapposti. Nel gruppo
+   di test provare 8 messaggi in 10 secondi per autore, se supportato. Il volume
+   ordinario ipotizzato di 40 messaggi al minuto è complessivo. Provare 7, 8, 9
+   messaggi, un album, link consentiti e un invito spam. Regolare o spegnere i filtri
+   che cancellano contenuti leciti. Per un raid usare temporaneamente le approvazioni
+   native Telegram. Verificare voci, permessi e tempi di conservazione esterni nel
+   client prima del lancio.
+5. Tenere `@admin` fuori dal percorso urgente. Testarlo solo con destinatari
+   selezionati e dati inventati. Un eventuale LOG di prova serve a osservare report,
+   warn, spam eliminato e post ignoti. Non importare i contenuti in Alduino e
+   rimuovere il LOG temporaneo a fine collaudo.
+
+Riferimenti operativi per il collaudo dello staff.
+[Messaggi diretti Telegram](https://telegram.org/blog/direct-to-channel-trim-voice-and-more) ·
+[Link diretti](https://core.telegram.org/api/links#monoforum-links) ·
+[Guida Group Help](https://telegra.ph/Guida-alluso-di-GroupHelp-08-18) ·
+[Notifiche selettive](https://t.me/s/GroupHelp?q=%231dicembre) ·
+[Conservazione dati Group Help](https://grouphelp.me/privacy).
+
+#### Attivazione e rollback
+
+- Dopo il collaudo della casella privata, registrare i valori precedenti dei flag e
+  impostare sull'istanza pilota `EXTERNAL_MODERATION=true`. Si consiglia anche
+  `ALDUINO_CAPTURE_GROUP_CONTEXT=false` per ridurre la memoria ambientale di
+  Alduino. Riavviare l'istanza con la configurazione aggiornata.
+- Verificare menu, vecchi pulsanti, wizard già aperti, comandi in gruppo e DM,
+  `/warns` privato, ban/sban nativi, crediti e XP. Abilitare poi i filtri esterni
+  uno alla volta. Osservare 7 giorni, registrando solo conteggi di falsi positivi,
+  segnalazioni perse, doppie azioni e ritardi.
+- Per il rollback, spegnere prima le azioni sovrapposte di Group Help, verificare
+  ban e warn pendenti, quindi ripristinare `EXTERNAL_MODERATION=false` (o il valore
+  precedente) e riavviare. Ripristinare il flag del contesto al valore precedente
+  se desiderato. Lasciare attivo il contatto privato.
+
+Con il contesto ambientale spento Alduino smette di registrare e consultare il
+transcript del gruppo, comprese le righe già salvate. La consapevolezza della
+conversazione circostante si riduce. Citazioni esplicite, cronologia dei rami e
+dati live continuano a funzionare. I dati già salvati restano nel DB. Backup,
+archivio Telethon e conservazione dei rami richiedono una verifica separata.
+Il gestore globale degli errori, la cattura del contesto, le callback non gestite
+e gli errori DB delle risposte di Alduino omettono contenuti e identificativi
+personali dai log e dagli alert. Gli altri log applicativi richiedono una verifica
+separata. La casella privata è gestita fuori da Alduino.
+
+**Verifiche automatiche** (offline): `tests/integration/test_moderation_traffic.py`
+simula 2.400 update ordinari con memoria accesa e spenta, flood, duplicati,
+provider indisponibile e cicli dei job. Controlla chiamate IA, budget, trasporto,
+assenza di sanzioni e funzionamento di `/alduino` esplicito. I test admin e privacy
+coprono comandi e callback obsolete, FSM, ban nativi, economia, XP e log/alert.
+Il collaudo Telegram e Group Help descritto sopra richiede account e permessi
+reali e resta a cura dello staff. Questa versione rimanda coda dei casi, parser
+LOG e IA di moderazione.
 
 ### Alduino conversazionale
 
@@ -525,6 +622,7 @@ gaming-community-bot/
 | `DB_URL` | `sqlite+aiosqlite:///./data/bot.db` | in produzione: PostgreSQL |
 | `GROUP_ID` | `0` | supergruppo in forma `-100…`; `0` = guard disattivato |
 | `ADMIN_IDS` | `[]` | lista separata da virgole |
+| `EXTERNAL_MODERATION` | `false` | delega delle azioni disciplinari dell’intera istanza |
 | `FSM_STORAGE` | `memory` | `redis` in produzione (`REDIS_URL`) |
 | `OPENROUTER_API_KEY` | — | unica chiave runtime AI; vuota = AI non disponibile |
 | `AI_MONTHLY_BUDGET_USD` | `5.00` | hard cap interno persistente per mese UTC (`0` lo disabilita esplicitamente) |
@@ -546,6 +644,7 @@ gaming-community-bot/
 | `OPENROUTER_JUDGE_MODEL` | `openai/gpt-oss-120b` | stesso giudice strict, budget lane `openrouter_other` |
 | `ALDUINO_HISTORY_TURNS` / `_CHARS` | `10` / `8000` | limiti della memoria per ramo |
 | `ALDUINO_MEMORY_ROWS_PER_GROUP` | `1000` | cap persistente per gruppo, con potatura automatica |
+| `ALDUINO_CAPTURE_GROUP_CONTEXT` | `true` | abilita cattura e lettura della memoria ambientale |
 | `ALDUINO_GROUP_CONTEXT_MESSAGES` / `_CHARS` | `80` / `24000` | finestra ambientale inviata al modello |
 | `ALDUINO_GROUP_MEMORY_ROWS` | `3000` | rolling transcript locale; richiede privacy mode Telegram disabilitata |
 | `IGDB_CLIENT_ID` / `IGDB_CLIENT_SECRET` | — | abilita il catalogo IGDB in cache; app Twitch confidential |

@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 
 from handlers import common
+from utils import alerts
 
 
 class _FakeCallback:
@@ -36,14 +37,12 @@ async def test_unhandled_callback_gets_an_answer():
 
 
 async def test_unhandled_callback_is_logged_for_the_admins(caplog):
-    callback = _FakeCallback("ev:list:quiz")
+    callback = _FakeCallback("ev:list:RISERVATO_CALLBACK")
 
     with caplog.at_level(logging.WARNING):
         await common.cb_unhandled(callback)
 
     record = next(r for r in caplog.records if "Unhandled callback" in r.getMessage())
-    assert "ev:list:quiz" in record.getMessage()
-    assert record.msg == "Unhandled callback: %s", (
-        "the payload must remain an argument: utils.alerts deduplicates on the template, "
-        "and an f-string would turn every stale-button click into a new alert"
-    )
+    assert "RISERVATO_CALLBACK" not in caplog.text
+    assert "RISERVATO_CALLBACK" not in alerts.format_alert(record)
+    assert not record.args

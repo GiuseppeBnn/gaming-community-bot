@@ -8,12 +8,12 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from database.models import AlduinoTurn
+from database.models import AlduinoGroupMessage, AlduinoTurn
 from handlers import fun_ai
 from services import alduino_chat
 from services.alduino_chat import GeneratedReply
 from services.public_event import PublicEvent
-from utils import cooldown
+from utils import alerts, cooldown
 
 
 @pytest.fixture(autouse=True)
@@ -136,9 +136,17 @@ async def test_live_context_uses_the_public_event_projection(session, monkeypatc
     assert "Europe/Rome" in rendered
 
 
-async def test_context_db_failure_degrades_to_memoryless_reply(session, monkeypatch):
+def assert_private_error(caplog):
+    record = next(r for r in caplog.records if r.name == fun_ai.__name__ and r.levelname == "ERROR")
+    assert record.exc_info is None
+    assert "SQLAlchemyError" in record.getMessage()
+    assert "RISERVATO_SQL" not in caplog.text
+    assert "RISERVATO_SQL" not in alerts.format_alert(record)
+
+
+async def test_context_db_failure_degrades_to_memoryless_reply(session, monkeypatch, caplog):
     async def broken_read(*args, **kwargs):
-        raise SQLAlchemyError("read failed")
+        raise SQLAlchemyError("RISERVATO_SQL")
 
     async def generate(**kwargs):
         assert kwargs["parent"] is None
@@ -154,16 +162,17 @@ async def test_context_db_failure_degrades_to_memoryless_reply(session, monkeypa
     await fun_ai.cmd_alduino(message, SimpleNamespace(args="ciao"), session)
 
     assert message.replies[0].text == "continuo lo stesso"
+    assert_private_error(caplog)
     assert len(list((await session.execute(select(AlduinoTurn))).scalars())) == 1
     cooldown.reset()
 
 
-async def test_persistence_failure_does_not_replace_the_sent_reply(session, monkeypatch):
+async def test_persistence_failure_does_not_replace_the_sent_reply(session, monkeypatch, caplog):
     async def generate(**kwargs):
         return GeneratedReply("risposta già inviata", "groq")
 
     async def broken_write(*args, **kwargs):
-        raise SQLAlchemyError("write failed")
+        raise SQLAlchemyError("RISERVATO_SQL")
 
     monkeypatch.setattr(fun_ai, "is_admin", allow)
     monkeypatch.setattr(fun_ai, "_live_context", no_live)
@@ -175,6 +184,7 @@ async def test_persistence_failure_does_not_replace_the_sent_reply(session, monk
     await fun_ai.cmd_alduino(message, SimpleNamespace(args="ciao"), session)
 
     assert [reply.text for reply in message.replies] == ["risposta già inviata"]
+    assert_private_error(caplog)
     assert list((await session.execute(select(AlduinoTurn))).scalars()) == []
     cooldown.reset()
 
@@ -224,11 +234,12 @@ async def test_unregistered_bot_output_never_triggers_ai_typing_or_cooldown(sess
 
 
 @pytest.mark.parametrize("failure", ["read", "commit"])
-async def test_eligibility_read_failure_is_silent_and_fail_closed(session, monkeypatch, failure):
+async def test_eligibility_read_failure_is_silent_and_fail_closed(session, monkeypatch, failure, caplog):
+    broken = AsyncMock(side_effect=SQLAlchemyError("RISERVATO_SQL"))
     if failure == "read":
-        monkeypatch.setattr(alduino_chat, "find_parent", AsyncMock(side_effect=SQLAlchemyError("db down")))
+        monkeypatch.setattr(alduino_chat, "find_parent", broken)
     else:
-        monkeypatch.setattr(session, "commit", AsyncMock(side_effect=SQLAlchemyError("db down")))
+        monkeypatch.setattr(session, "commit", broken)
     generate = AsyncMock()
     monkeypatch.setattr(alduino_chat, "generate_reply", generate)
     message = Message(70, text="ciao", reply_to=SimpleNamespace(
@@ -238,6 +249,7 @@ async def test_eligibility_read_failure_is_silent_and_fail_closed(session, monke
         await fun_ai.reply_to_alduino(message, session)
     generate.assert_not_awaited()
     assert message.replies == [] and cooldown.remaining("ai", 7, fun_ai.settings.ai_cooldown_seconds) == 0
+    assert_private_error(caplog)
 
 
 async def test_explicit_alduino_can_still_discuss_an_unregistered_event(session, monkeypatch):
@@ -273,3 +285,28 @@ async def test_message_id_from_another_group_is_not_an_eligible_target(session, 
     with pytest.raises(fun_ai.SkipHandler):
         await fun_ai.reply_to_alduino(message, session)
     generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("capture", [False, True])
+async def test_ambient_memory_switch_excludes_existing_rows_from_gateway_payload(session, monkeypatch, capture):
+    from services import group_context
+
+    monkeypatch.setattr(fun_ai.settings, "alduino_capture_group_context", capture)
+    monkeypatch.setattr(fun_ai, "is_admin", allow)
+    await group_context.record_message(
+        session, group_id=-100, message_id=1, user_tg_id=8,
+        display_name="Synthetic", username=None, text="RISERVATO_AMBIENTE_TEST", reply_to_message_id=None,
+    )
+    await session.commit()
+    recent = AsyncMock(wraps=group_context.recent_messages)
+    monkeypatch.setattr(group_context, "recent_messages", recent)
+    gateway = AsyncMock(return_value="risposta simulata")
+    monkeypatch.setattr(fun_ai.ai_service, "generate_openrouter_completion", gateway)
+    await fun_ai.cmd_alduino(Message(10), SimpleNamespace(args="prova"), session)
+    gateway.assert_awaited_once()
+    payload = gateway.await_args.args[1]
+    assert ("RISERVATO_AMBIENTE_TEST" in payload) is capture
+    assert ("CONVERSAZIONE RECENTE DEL GRUPPO" in payload) is capture
+    assert recent.await_count == int(capture)
+    assert "DATI LIVE DEL BOT" in payload and "prova" in payload
+    assert (await session.scalar(select(AlduinoGroupMessage.text))) == "RISERVATO_AMBIENTE_TEST"

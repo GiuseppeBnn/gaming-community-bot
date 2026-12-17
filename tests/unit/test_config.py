@@ -415,3 +415,12 @@ def test_invalid_groq_model_still_raises_a_validation_error():
 
     with pytest.raises(ValidationError):
         Settings(bot_token="x", groq_model=None, _env_file=None)  # type: ignore[call-arg, arg-type]
+
+
+def test_external_moderation_is_opt_in(monkeypatch):
+    from config_data.config import Settings
+
+    monkeypatch.delenv("EXTERNAL_MODERATION", raising=False)
+    assert Settings(bot_token="x", _env_file=None).external_moderation is False
+    monkeypatch.setenv("EXTERNAL_MODERATION", "true")
+    assert Settings(bot_token="x", _env_file=None).external_moderation is True

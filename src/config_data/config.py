@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     command_cooldown_seconds: int = 3        # heavier user commands, per non-admin
     event_create_cooldown_seconds: int = 5   # starting a quiz/poll/bet creation flow
 
+    # Delegate disciplinary actions for the entire bot instance.
+    external_moderation: bool = False
+
     # Warn/strike system (admin moderation)
     warn_mute_threshold: int = 3       # active warnings → auto-mute
     warn_ban_threshold: int = 5        # active warnings → auto-ban

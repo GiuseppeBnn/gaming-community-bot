@@ -187,3 +187,23 @@ class TestAlduinoReference:
 
 def esc_token(usage: str) -> str:
     return help_content.esc(usage)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_external_moderation_availability(external, monkeypatch):
+    from handlers.admin import render_panel_help
+    from main import _ADMIN_COMMANDS, _enabled_commands
+
+    monkeypatch.setattr(help_content.settings, "external_moderation", external)
+    menu = {c.command for c in _enabled_commands(_ADMIN_COMMANDS)}
+    legend = render_legend(is_admin=True)
+    panel = render_panel_help()
+    for name in ("ban", "sban", "kick", "mute", "unmute", "warn", "unwarn"):
+        assert help_content.command_enabled(name) is not external
+        assert (render_command(name, is_admin=True) is not None) is not external
+        assert (f"/{name} —" in legend) is not external
+        if name in ("ban", "mute", "warn"):
+            assert (name in menu) is not external
+        assert (f"/{name} " in panel or f"/{name}\n" in panel) is not external
+    assert "/warns" in panel and "/credita" in panel and "/dai_xp" in panel
+    assert help_content.command_enabled("warns")
