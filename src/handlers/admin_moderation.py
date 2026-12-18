@@ -16,10 +16,10 @@ from config_data.config import settings
 from database.models import ModerationCase as Case, ModerationReport as Report
 from filters.admin_filter import IsAdminCallbackFilter, IsAdminFilter, moderation_staff, lost_moderation_role
 from handlers.callbacks import ModCaseCb
+from handlers.moderation_notifications import delete_copy
 from keyboards.moderation_kb import OUTCOME_TEXTS, case_button as button, keyboard, report_button
 from services import group_registry, moderation_drafts, moderation_links, schedule_service
 from services import moderation_actions as actions, moderation_cases as mod
-from services.moderation_notifications import delete_copy
 
 router = Router()
 router.message.filter(F.chat.type == "private", IsAdminFilter())

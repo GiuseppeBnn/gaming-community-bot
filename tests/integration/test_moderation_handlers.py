@@ -17,9 +17,9 @@ from sqlalchemy import func, select
 
 from config_data.config import settings
 from database.models import ModerationCase, ModerationReport
-from handlers import admin_moderation as staff, reports
+from handlers import admin_moderation as staff, moderation_notifications as notices, reports
 from handlers.callbacks import ModCaseCb, ReportCb
-from services import group_registry, moderation_cases as mod, moderation_notifications as notices, schedule_service
+from services import group_registry, moderation_cases as mod, schedule_service
 
 GROUP = -10012345
 FIRST, SECOND, REPORTER, OUTSIDER = 10, 11, 12, 13

@@ -16,9 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config_data.config import settings
 from database.models import ModerationCase as Case, ModerationReport as Report
 from handlers.callbacks import ReportCb
+from handlers.moderation_notifications import delete_copy, notify
 from keyboards.moderation_kb import OUTCOME_TEXTS, keyboard, report_button as button
 from services import group_registry, moderation_cases as mod, moderation_links, moderation_evidence, schedule_service
-from services.moderation_notifications import delete_copy, notify
 
 router = Router()
 PROMPT = "Segnalazione riservata · "

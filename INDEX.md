@@ -258,5 +258,5 @@ eseguita solo su PostgreSQL. Non c'è Alembic.
 
 ### Moderazione integrata (pilota)
 
-- `handlers/reports.py`, `handlers/admin_moderation.py`, `keyboards/moderation_kb.py` — ingressi DM e coda staff.
-- `services/moderation_cases.py`, `moderation_notifications.py`, `moderation_actions.py`, `moderation_evidence.py`, `moderation_links.py`, `moderation_drafts.py` — dati privati, consegna, azioni, indice temporaneo, link, testi generici.
+- `handlers/reports.py`, `handlers/admin_moderation.py`, `handlers/moderation_notifications.py`, `keyboards/moderation_kb.py` — ingressi DM, coda staff e consegna degli avvisi.
+- `services/moderation_cases.py`, `moderation_actions.py`, `moderation_evidence.py`, `moderation_links.py`, `moderation_drafts.py` — dati privati, azioni, indice temporaneo, link, testi generici.

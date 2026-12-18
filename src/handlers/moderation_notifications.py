@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config_data.config import settings
 from database.models import ModerationCase as Case, ModerationReport as Report
 from filters.admin_filter import moderation_staff
+from keyboards.moderation_kb import case_button, keyboard
 from services import group_registry, moderation_cases as mod, moderation_evidence, schedule_service
 
 log = logging.getLogger(__name__)
@@ -27,8 +28,6 @@ async def delete_copy(bot: Bot, chat: int, message: int) -> None:
 
 
 async def notify(bot: Bot, session: AsyncSession, case: Case) -> bool:
-    from keyboards.moderation_kb import case_button, keyboard
-
     now = schedule_service.utcnow()
     if case.notify_at is None or case.notify_at > now or case.status != "open":
         await session.commit()
