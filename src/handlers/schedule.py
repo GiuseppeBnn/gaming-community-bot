@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
@@ -602,6 +602,7 @@ async def _run_due_task(bot, session, task) -> None:
 async def scheduler_loop(bot) -> None:
     """Background loop: execute due ScheduledTasks. Started in main()."""
     log.info("Scheduler avviato (intervallo %ss).", settings.scheduler_poll_interval)
+    next_cleanup = None
     while True:
         try:
             async with async_session_maker() as session:
@@ -621,4 +622,19 @@ async def scheduler_loop(bot) -> None:
                     log.exception("Scheduler task execution error task_id=%s", task_id)
         except Exception:  # noqa: BLE001 — loop must never die
             log.exception("Scheduler loop error")
+        try:
+            from services.moderation_notifications import tick
+            now = schedule_service.utcnow()
+            cleanup_due = next_cleanup is None or now >= next_cleanup
+            if settings.moderation_configured or cleanup_due:
+                from handlers.admin_moderation import prune_ui
+                from handlers.reports import prune_prompts
+                prune_ui()
+                prune_prompts()
+                async with async_session_maker() as session:
+                    await tick(bot, session, cleanup_due=cleanup_due)
+                if cleanup_due:
+                    next_cleanup = now + timedelta(hours=1)
+        except Exception as exc:
+            log.info("Moderation tick failed: %s", type(exc).__name__)
         await asyncio.sleep(settings.scheduler_poll_interval)

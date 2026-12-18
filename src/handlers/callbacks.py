@@ -389,3 +389,15 @@ class QuizTryCb(CallbackData, prefix="quiz_try"):
     @classmethod
     def _ids_match_legacy_int(cls, value: object) -> object:
         return _legacy_int_text(value)
+
+
+class ReportCb(CallbackData, prefix="rpt"):
+    action: str
+    ref: str = ""
+
+
+class ModCaseCb(CallbackData, prefix="mc"):
+    action: str
+    ref: str = ""
+    version: int = 0
+    arg: str = ""

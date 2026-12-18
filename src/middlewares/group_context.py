@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from config_data.config import settings
 from database.connection import async_session_maker
-from services import group_context, group_registry
+from services import group_context, group_registry, moderation_evidence
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,13 @@ class GroupContextMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        message = getattr(event, "message", None) or getattr(event, "edited_message", None)
+        original = getattr(event, "message", None)
+        if original is not None and moderation_evidence.active():
+            try:
+                moderation_evidence.observe(original)
+            except Exception as exc:
+                log.info("Moderation index unavailable: %s", type(exc).__name__)
+        message = original or getattr(event, "edited_message", None)
         if settings.alduino_capture_group_context and message is not None:
             await self._capture(message)
         return await handler(event, data)

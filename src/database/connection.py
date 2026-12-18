@@ -7,6 +7,7 @@ from database.models import Base
 engine = create_async_engine(
     settings.db_url,
     echo=False,
+    hide_parameters=True,
     pool_pre_ping=True,
 )
 

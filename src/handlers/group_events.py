@@ -24,7 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filters.admin_filter import invalidate_admin_cache
 from middlewares import ban_guard, group_guard
-from services import admin_service, group_registry
+from services import admin_service, group_registry, moderation_cases, moderation_evidence
+from config_data.config import settings
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -76,11 +77,17 @@ async def on_chat_member(event: ChatMemberUpdated, db_session: AsyncSession) -> 
     bot-level ban in sync with native (Telegram-UI) moderation."""
     if event.chat.id != group_registry.get_group_id():
         return
+    if moderation_evidence.active():
+        moderation_evidence.joined(event)
     user_id = event.new_chat_member.user.id
     group_guard.invalidate_cache(user_id)
     old, new = event.old_chat_member.status, event.new_chat_member.status
     if {old, new} & _ADMIN_STATUSES:
         invalidate_admin_cache()
+    if (settings.moderation_pilot != "off" and user_id in settings.moderator_ids
+            and old in _ADMIN_STATUSES and new not in _ADMIN_STATUSES):
+        await moderation_cases.release_actor(db_session, event.chat.id, user_id)
+        await db_session.commit()
 
     # A user banned/unbanned outside the bot (Telegram UI, by a human admin) must
     # also be cut off from / restored to the bot in private — else a natively-banned

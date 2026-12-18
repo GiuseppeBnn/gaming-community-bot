@@ -1,7 +1,7 @@
 """
 Total-state export / import — engine-agnostic logical dump of the whole DB.
 
-A ``pg_dump`` would not survive a SQLite↔Postgres migration; this dumps every
+A ``pg_dump`` would not survive a SQLite↔Postgres migration; this dumps every exportable
 table's rows as gzip-compressed JSONL instead, so coins/XP/streaks/trophies/bets
 restore byte-for-byte onto any engine. Both directions **stream** (server-side
 cursor + per-row write) so memory stays flat on a 300 MB host.
@@ -39,6 +39,12 @@ from database.models import Base
 from utils.atomic_io import atomic_write_bytes, sha256_file
 
 SCHEMA_VERSION = 1
+_PRIVATE_TABLES = {"moderation_cases", "moderation_reports"}
+
+
+def _export_tables():
+    return [t for t in Base.metadata.sorted_tables if t.name not in _PRIVATE_TABLES]
+
 _YIELD = 500          # server-side cursor batch
 _INSERT_BATCH = 500   # rows per executemany on import
 _LATEST_NAME = "state-latest.jsonl.gz"
@@ -112,7 +118,7 @@ async def export_state(
     *,
     keep: int | None = None,
 ) -> Path:
-    """Stream the whole DB into a fresh, atomically-published snapshot.
+    """Stream the exportable tables into a fresh, atomically-published snapshot.
 
     Returns the path to the timestamped snapshot. Also refreshes
     ``state-latest.jsonl.gz`` and prunes old snapshots beyond `keep`.
@@ -123,7 +129,7 @@ async def export_state(
     await asyncio.to_thread(dest.mkdir, parents=True, exist_ok=True)
     keep = settings.backup_state_keep if keep is None else keep
 
-    tables = list(Base.metadata.sorted_tables)  # FK-safe (parents first)
+    tables = _export_tables()  # FK-safe (parents first)
     counts = {
         t.name: (await session.execute(select(func.count()).select_from(t))).scalar_one()
         for t in tables
@@ -232,7 +238,7 @@ async def import_state(
     src = Path(src_path)
     _verify_checksum(src)
 
-    tables_by_name = {t.name: t for t in Base.metadata.sorted_tables}
+    tables_by_name = {t.name: t for t in _export_tables()}
 
     with gzip.open(src, "rt", encoding="utf-8") as gz:
         header = json.loads(gz.readline() or "{}")
@@ -293,8 +299,12 @@ def _verify_checksum(src: Path) -> None:
 
 
 async def _prepare_target(session: AsyncSession, mode: str) -> None:
+    for table in Base.metadata.sorted_tables:
+        if table.name in _PRIVATE_TABLES:
+            if await session.scalar(select(func.count()).select_from(table)):
+                raise StateExportError("Sono presenti pratiche private di moderazione.")
     if mode == "empty":
-        for table in Base.metadata.sorted_tables:
+        for table in _export_tables():
             n = (await session.execute(select(func.count()).select_from(table))).scalar_one()
             if n:
                 raise StateExportError(
@@ -302,7 +312,7 @@ async def _prepare_target(session: AsyncSession, mode: str) -> None:
                     "Usa un DB vuoto, oppure mode='replace' per sovrascrivere."
                 )
     elif mode == "replace":
-        for table in reversed(Base.metadata.sorted_tables):  # children first (FK-safe)
+        for table in reversed(_export_tables()):  # children first (FK-safe)
             await session.execute(table.delete())
     else:
         raise ValueError(f"mode sconosciuto: {mode!r} (usa 'empty' o 'replace').")

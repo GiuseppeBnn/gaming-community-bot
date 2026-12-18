@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config_data.config import settings
 from database.models import TransactionType, Wallet
 from exceptions.economy import InsufficientFundsError, WalletNotFoundError
-from filters.admin_filter import IsAdminCallbackFilter, IsAdminFilter
+from filters.admin_filter import IsAdminCallbackFilter, IsAdminFilter, moderation_staff
 from handlers.admin import (
     EXTERNAL_MODERATION_NOTICE, apply_warning, render_audit, render_panel_help, render_stats,
 )
@@ -103,18 +103,24 @@ class AdminPanelStates(StatesGroup):
 async def show_dashboard_home(
     target: Message | CallbackQuery, db_session: AsyncSession, edit: bool = False
 ) -> None:
+    message = target.message if isinstance(target, CallbackQuery) else target
+    show_mod = False
+    if settings.moderation_configured and message and message.chat.type == ChatType.PRIVATE and target.from_user:
+        await db_session.commit()
+        show_mod = await moderation_staff(target.bot, target.from_user.id)
+    markup = home_kb(show_mod)
     text = "⚙️ <b>Dashboard Admin</b>\n\n" + await render_stats(db_session) + "\n\nScegli una sezione:"
     if isinstance(target, CallbackQuery):
         try:
             if edit:
-                await target.message.edit_text(text, reply_markup=home_kb())
+                await target.message.edit_text(text, reply_markup=markup)
             else:
-                await target.message.answer(text, reply_markup=home_kb())
+                await target.message.answer(text, reply_markup=markup)
         except Exception:  # noqa: BLE001 — "message not modified" etc.
-            await target.message.answer(text, reply_markup=home_kb())
+            await target.message.answer(text, reply_markup=markup)
         await target.answer()
     else:
-        await target.answer(text, reply_markup=home_kb())
+        await target.answer(text, reply_markup=markup)
 
 
 @router.message(Command("admin"), IsAdminFilter())
@@ -630,7 +636,7 @@ _DISCIPLINARY_ACTIONS = ("ban", "sban", "kick", "mute", "unmute", "warn", "unwar
 
 
 async def _skip_external_moderation(callback: CallbackQuery, action: str | None) -> bool:
-    if settings.external_moderation and action in _DISCIPLINARY_ACTIONS:
+    if not settings.legacy_moderation and action in _DISCIPLINARY_ACTIONS:
         await callback.answer(EXTERNAL_MODERATION_NOTICE, show_alert=True)
         return True
     return False
@@ -861,7 +867,7 @@ async def fsm_amount(message: Message, state: FSMContext, db_session: AsyncSessi
 
 @router.message(AdminPanelStates.waiting_duration, IsAdminFilter(), ~F.text.startswith("/"))
 async def fsm_duration(message: Message, state: FSMContext, db_session: AsyncSession) -> None:
-    if settings.external_moderation:
+    if not settings.legacy_moderation:
         await state.clear()
         if message.chat.type == ChatType.PRIVATE:
             await message.answer(EXTERNAL_MODERATION_NOTICE)
@@ -898,7 +904,7 @@ async def fsm_duration(message: Message, state: FSMContext, db_session: AsyncSes
 
 @router.message(AdminPanelStates.waiting_reason, IsAdminFilter(), ~F.text.startswith("/"))
 async def fsm_reason(message: Message, state: FSMContext, db_session: AsyncSession) -> None:
-    if settings.external_moderation:
+    if not settings.legacy_moderation:
         await state.clear()
         if message.chat.type == ChatType.PRIVATE:
             await message.answer(EXTERNAL_MODERATION_NOTICE)
@@ -988,7 +994,7 @@ async def render_user_detail(bot, db_session: AsyncSession, tg_id: int):
         f"{status_line}\n\n"
         "Scegli un'azione:"
     )
-    return text, user_detail_kb(tg_id, group_id != 0 and not settings.external_moderation)
+    return text, user_detail_kb(tg_id, group_id != 0 and settings.legacy_moderation)
 
 
 async def _show_detail_cb(callback: CallbackQuery, db_session: AsyncSession, tg_id: int) -> None:

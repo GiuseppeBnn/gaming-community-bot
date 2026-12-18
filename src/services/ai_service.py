@@ -183,6 +183,7 @@ async def generate_openrouter_completion(
     models: tuple[str, ...],
     require_zdr: bool,
     reasoning_profile: Literal["default", "chat"] | None = None,
+    allow_fallbacks: bool = True,
 ) -> str:
     """Call an ordered OpenRouter route with privacy, price and budget guards."""
     if not settings.openrouter_api_key:
@@ -220,7 +221,7 @@ async def generate_openrouter_completion(
         "max_tokens": total_tokens,
         "reasoning": reasoning,
         "provider": _openrouter_provider_policy(
-            require_zdr=require_zdr, allow_fallbacks=True,
+            require_zdr=require_zdr, allow_fallbacks=allow_fallbacks,
         ),
         "usage": {"include": True},
     }

@@ -8,6 +8,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CHAR,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -1051,3 +1052,71 @@ class AIGameCatalogEntry(Base):
     source_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     synced_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class ModerationCase(Base):
+    __tablename__ = "moderation_cases"
+    __table_args__ = (
+        UniqueConstraint("group_id", "dedupe_key"),
+        CheckConstraint("status IN ('open', 'claimed', 'closed')"),
+        CheckConstraint("kind IN ('episode', 'appeal')"),
+        Index("ix_mod_queue", "group_id", "status", "urgent", "created_at"),
+        Index("ix_mod_due", "notify_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(24), unique=True)
+    group_id: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(12))
+    dedupe_key: Mapped[int | None] = mapped_column(BigInteger)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    author_id: Mapped[int | None] = mapped_column(BigInteger)
+    recent_join: Mapped[bool] = mapped_column(Boolean, default=False)
+    episode_at: Mapped[datetime | None] = mapped_column(DateTime)
+    duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
+    urgent: Mapped[bool] = mapped_column(Boolean, default=False)
+    urgent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    assignee: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(12), default="open")
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    outcome: Mapped[str | None] = mapped_column(String(24))
+    notify_at: Mapped[datetime | None] = mapped_column(DateTime)
+    notified_id: Mapped[int | None] = mapped_column(BigInteger)
+    notify_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    reminded: Mapped[bool] = mapped_column(Boolean, default=False)
+    stale_reminded: Mapped[bool] = mapped_column(Boolean, default=False)
+    pending_action: Mapped[str | None] = mapped_column(String(12))
+    pending_at: Mapped[datetime | None] = mapped_column(DateTime)
+    discipline: Mapped[str | None] = mapped_column(String(12))
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)
+    original_unavailable: Mapped[bool] = mapped_column(Boolean, default=False)
+    warning_id: Mapped[int | None] = mapped_column(Integer)
+    warning_revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ModerationReport(Base):
+    __tablename__ = "moderation_reports"
+    __table_args__ = (UniqueConstraint("case_id", "reporter_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(24), unique=True)
+    case_id: Mapped[int] = mapped_column(
+        ForeignKey("moderation_cases.id", ondelete="CASCADE"), index=True
+    )
+    reporter_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    submission: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    private_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    copied_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    copied_to: Mapped[int | None] = mapped_column(BigInteger)
+    only_outcome: Mapped[bool] = mapped_column(Boolean, default=False)
+    about_me: Mapped[bool] = mapped_column(Boolean, default=False)
+    affected_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    outcome_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    outcome_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_reply: Mapped[str | None] = mapped_column(String(12))
+    reply_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    reply_pending: Mapped[bool] = mapped_column(Boolean, default=False)

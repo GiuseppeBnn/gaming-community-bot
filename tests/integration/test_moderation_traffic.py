@@ -14,14 +14,15 @@ import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.methods import (
     AnswerCallbackQuery, GetChatAdministrators, GetChatMember, SendChatAction, SendMessage,
+    EditMessageText, CopyMessage, DeleteMessage, GetChat, BanChatMember, RestrictChatMember,
 )
 from aiogram.types import CallbackQuery, Chat, Message, PhotoSize, Update, User
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import handlers
 from config_data.config import settings
-from database.models import AdminAction, AIUsageLog, AlduinoGroupMessage, User as DbUser, Warning
+from database.models import AdminAction, AIUsageLog, AlduinoGroupMessage, ModerationCase, ModerationReport, User as DbUser, Warning
 from filters import admin_filter
 from handlers import admin_dashboard, errors, event_types, schedule
 from handlers.callbacks import AdminCb
@@ -107,11 +108,21 @@ async def dispatcher(engine, monkeypatch):
         if isinstance(method, GetChatAdministrators):
             return []  # Only the configured test admin is authorized.
         if isinstance(method, GetChatMember):
-            return SimpleNamespace(status="member")
+            return SimpleNamespace(
+                status="creator" if method.user_id in settings.moderator_ids or method.user_id == bot.id else "member",
+                user=SimpleNamespace(is_bot=method.user_id == bot.id),
+            )
         if isinstance(method, (SendChatAction, AnswerCallbackQuery)):
             return True
-        if isinstance(method, SendMessage):
-            return Message(message_id=100000 + len(calls), date=START, chat=GROUP,
+        if isinstance(method, GetChat):
+            return SimpleNamespace(username="TestGroup")
+        if isinstance(method, CopyMessage):
+            return SimpleNamespace(message_id=100000 + len(calls))
+        if isinstance(method, (DeleteMessage, BanChatMember, RestrictChatMember)):
+            return True
+        if isinstance(method, (SendMessage, EditMessageText)):
+            chat = GROUP if method.chat_id == GROUP.id else Chat(id=method.chat_id, type="private")
+            return Message(message_id=100000 + len(calls), date=START, chat=chat,
                            text=method.text, from_user=User(id=bot.id, is_bot=True, first_name="Bot"))
         pytest.fail(f"Unexpected Telegram method {type(method).__name__}")
 
@@ -176,22 +187,45 @@ async def background_tick(bot, clock, monkeypatch, tmp_path):
 
 
 async def assert_no_discipline_or_ai_jobs(session):
-    for model in (Warning, AdminAction, AIUsageLog):
+    for model in (Warning, AdminAction, AIUsageLog, ModerationCase, ModerationReport):
         assert await session.scalar(select(func.count()).select_from(model)) == 0
     assert await session.scalar(select(func.count()).select_from(DbUser).where(DbUser.is_banned)) == 0
     assert await session.scalar(select(func.count()).select_from(schedule_service.ScheduledTask)) == 0
 
 
-@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("capture,assisted", [(False, False), (True, False), (False, True)])
 async def test_2400_ordinary_updates_and_background_jobs(
-    capture, dispatcher, ai_calls, session, monkeypatch, tmp_path,
+    capture, assisted, dispatcher, ai_calls, session, engine, monkeypatch, tmp_path,
 ):
     dp, bot, clock, reached, telegram_calls = dispatcher
     monkeypatch.setattr(settings, "alduino_capture_group_context", capture)
-    for index in range(1, 2401):
-        clock.seconds = (index - 1) * 3600 / 2399
-        await dp.feed_update(bot, ordinary(index, clock.seconds))
+    from services import moderation_evidence
+    moderation_evidence.messages.clear()
+    if assisted:
+        monkeypatch.setattr(settings, "moderation_pilot", "assisted")
+        monkeypatch.setattr(settings, "external_moderation", False)
+        monkeypatch.setattr(settings, "moderator_ids", [ADMIN.id])
+        monkeypatch.setattr(settings, "moderation_contact_url", "https://t.me/Staff")
+        monkeypatch.setattr(settings, "moderation_ai_model", "test/synthetic")
+    queries = []
+    def observe_query(conn, cursor, statement, params, context, many):
+        if "moderation_cases" in statement or "moderation_reports" in statement:
+            queries.append(statement)
+    event.listen(engine.sync_engine, "before_cursor_execute", observe_query)
+    try:
+        for index in range(1, 2401):
+            clock.seconds = (index - 1) * 3600 / 2399
+            await dp.feed_update(bot, ordinary(index, clock.seconds))
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", observe_query)
+    assert not queries
     assert reached == list(range(1, 2401))
+    if assisted:
+        assert len(moderation_evidence.messages) == 2400
+        assert all(isinstance(value[0], int) and isinstance(value[1], datetime)
+                   for value in moderation_evidence.messages.values())
+    else:
+        assert not moderation_evidence.messages
     assert await session.scalar(select(func.count()).select_from(DbUser)) == 40
     assert await session.scalar(select(func.count()).select_from(AlduinoGroupMessage)) == (2400 if capture else 0)
     assert all(isinstance(method, GetChatAdministrators) for method in telegram_calls)
@@ -258,3 +292,90 @@ async def test_admin_and_non_admin_old_command_and_callback(dispatcher, ai_calls
     assert all(isinstance(m, (GetChatMember, GetChatAdministrators, SendMessage, AnswerCallbackQuery)) for m in telegram_calls)
     await assert_no_discipline_or_ai_jobs(session)
     assert all(mock.call_count == 0 for mock in ai_calls.values())
+
+
+async def test_private_reports_claim_actions_and_outcome(dispatcher, ai_calls, session, monkeypatch):
+    from handlers.callbacks import ModCaseCb, ReportCb
+    from services import moderation_evidence
+
+    dp, bot, clock, reached, calls = dispatcher
+    staff, backup_staff, member = ADMIN, User(id=98, is_bot=False, first_name="Backup"), PEOPLE[0]
+    monkeypatch.setattr(settings, "admin_ids", [staff.id, backup_staff.id, 555])
+    monkeypatch.setattr(settings, "moderator_ids", [staff.id, backup_staff.id])
+    monkeypatch.setattr(settings, "moderation_pilot", "assisted")
+    monkeypatch.setattr(settings, "external_moderation", False)
+    monkeypatch.setattr(settings, "moderation_contact_url", "https://t.me/Staff")
+    monkeypatch.setattr(settings, "alduino_capture_group_context", False)
+    monkeypatch.setattr(settings, "moderation_ai_model", "test/synthetic")
+    moderation_evidence.messages.clear()
+    await dp.feed_update(bot, ordinary(42, 0, author=PEOPLE[1]))
+
+    async def dm(user, text, reply=None):
+        clock.seconds += 11
+        msg = Message(message_id=len(calls) + 1000, date=START, chat=Chat(id=user.id, type="private"),
+                      from_user=user, text=text, reply_to_message=reply)
+        await dp.feed_update(bot, Update(update_id=len(calls) + 2000, message=msg))
+
+    def last(user, cls=SendMessage):
+        return next(method for method in reversed(calls) if isinstance(method, cls)
+                    and method.chat_id == user.id)
+
+    async def click(user, payload, msg_id=888):
+        clock.seconds += 11
+        message = Message(message_id=msg_id, date=START, chat=Chat(id=user.id, type="private"),
+                          from_user=User(id=bot.id, is_bot=True, first_name="Bot"), text="menu")
+        query = CallbackQuery(id=str(len(calls)), from_user=user, chat_instance="private",
+                              data=payload, message=message)
+        await dp.feed_update(bot, Update(update_id=len(calls) + 3000, callback_query=query))
+
+    def payload(user, label, cls=EditMessageText):
+        return next(b.callback_data for row in last(user, cls).reply_markup.inline_keyboard
+                    for b in row if b.text == label)
+
+    await dm(member, "/start segnala")
+    assert "Segnalazioni riservate" in last(member).text
+    await click(member, payload(member, "Segnala un messaggio", SendMessage))
+    prompt_call = last(member)
+    prompt_id = 100000 + calls.index(prompt_call) + 1
+    reply = Message(message_id=prompt_id, date=START, chat=Chat(id=member.id, type="private"),
+                    from_user=User(id=bot.id, is_bot=True, first_name="Bot"), text=prompt_call.text)
+    await dm(member, "https://t.me/c/123456/42", reply)
+    case = await session.scalar(select(ModerationCase))
+    assert case.author_id == PEOPLE[1].id
+    assert case.notified_id == staff.id
+    assert all("https://t.me/c" not in method.text for method in calls
+               if isinstance(method, SendMessage) and method.chat_id == staff.id)
+    claim_payload = payload(staff, "Prendi in carico", SendMessage)
+    await click(staff, claim_payload)
+    assert "In carico a te" in last(staff, EditMessageText).text
+    await click(backup_staff, claim_payload)
+    assert "collega" in last(backup_staff, EditMessageText).text
+    await click(staff, payload(staff, "Ho verificato l’originale"))
+    await click(staff, payload(staff, "Warn"))
+    confirmation = payload(staff, "Conferma")
+    await click(staff, confirmation)
+    await click(staff, confirmation)
+    assert await session.scalar(select(func.count()).select_from(Warning)) == 1
+    assert await session.scalar(select(func.count()).select_from(AdminAction)) == 1
+    assert not any(isinstance(c, (BanChatMember, RestrictChatMember)) for c in calls)
+    await click(staff, payload(staff, "Rispondi"))
+    await click(staff, payload(staff, "Presa in carico"))
+    await click(staff, payload(staff, "Invia"))
+    await click(staff, payload(staff, "Rispondi"))
+    await click(staff, payload(staff, "Esito"))
+    gateway = ai_calls["generate_openrouter_completion"]
+    gateway.side_effect = None
+    gateway.return_value = "Grazie per la pazienza."
+    await click(staff, payload(staff, "Riformula con IA"))
+    gateway.assert_awaited_once()
+    assert gateway.await_args.kwargs["allow_fallbacks"] is False
+    await click(staff, payload(staff, "Indietro"))
+    await click(staff, payload(staff, "Chiudi"))
+    await click(staff, payload(staff, "Confermato"))
+    await session.refresh(case)
+    assert case.status == "closed"
+    await click(member, ReportCb(action="mine").pack())
+    assert "Le tue segnalazioni" in last(member).text
+    await click(User(id=555, is_bot=False, first_name="Excluded"),
+                ModCaseCb(action="view", ref=case.ref, version=case.version).pack())
+    assert not any(isinstance(c, (SendMessage, EditMessageText)) and c.chat_id == 555 for c in calls)

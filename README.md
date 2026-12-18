@@ -214,7 +214,7 @@ accumulo di versioni). Aggiorna **solo** il `bot` (scope via label
 
 ### Moderazione delegata (pilota)
 
-`EXTERNAL_MODERATION=false` è il default. Con `true` Alduino ignora nel gruppo
+Con `MODERATION_PILOT=off`, `EXTERNAL_MODERATION=false` è il default. Con `true` Alduino ignora nel gruppo
 `/ban`, `/sban`, `/kick`, `/mute`, `/unmute`, `/warn` e `/unwarn`. Risponde con
 un avviso solo se usati in privato. Blocca i relativi pulsanti già inviati e annulla i
 wizard di mute/warn al successivo input. I nuovi menu omettono le azioni
@@ -222,6 +222,145 @@ bloccate. `/warns` consulta in privato lo storico locale dei warn ancora attivi.
 I ban e gli sban fatti tramite Telegram continuano a sincronizzare il ban locale.
 La delega vale per **tutta l'istanza**, comprese altre chat e DM. Se l'istanza
 modera più gruppi, rinviare l'attivazione fino alla separazione dell'ambito.
+
+#### Moderazione integrata (solo pilota)
+
+**Guida rapida per gli admin**
+
+Scrivi `/guidamod` in privato ad Alduino per vedere i passaggi e aprire la coda.
+
+1. In privato tocca **Prendi in carico** nell’avviso oppure vai su
+   **/admin → 🛡 Moderazione → Da prendere → Prendi #…**. Le urgenze sono in alto.
+2. Controlla **Apri originale** o **Dettagli riservati**. Se sei coinvolto,
+   usa **Cedi il caso**. Ritrovi le tue pratiche in **Miei**.
+3. Per chiedere informazioni usa **Rispondi → Chiedi dettagli → Invia**.
+   Scegli il contributo solo se ce n’è più di uno disponibile. **Riformula con IA**
+   appare sull’anteprima quando il modello è configurato.
+4. Tocca **Chiudi** e scegli l’esito. Alduino lo comunica in privato a chi
+   ha segnalato. Per aggiungere una bozza usa **Rispondi → Esito** e scegli
+   l’esito sotto l’anteprima. **Prendi prossimo** apre la pratica indicata.
+
+**Colleghi** mostra solo lo stato delle pratiche altrui. **Chiusi** elenca le
+chiusure degli ultimi sette giorni, dalle più recenti. Se un invio è fallito,
+**Riprova consegna esito** raggiunge solo i destinatari ancora da servire.
+Se la consegna è incerta, verifica prima di intervenire.
+
+**Configurazione**
+
+I nuovi flag sono disattivati per default. `MODERATION_PILOT=off` mantiene la
+delega precedente; `inbox` abilita segnalazioni e coda privata; `assisted`
+aggiunge gli interventi dal caso solo con `EXTERNAL_MODERATION=false`. In
+entrambe le modalità pilota i comandi e wizard disciplinari storici sono
+bloccati. `EXTERNAL_MODERATION=true` blocca anche gli interventi dal caso.
+
+Configurazione di esempio per **test**, da applicare soltanto dopo autorizzazione
+del rilascio, su un unico supergruppo e con account separati.
+
+```dotenv
+MODERATION_PILOT=inbox
+EXTERNAL_MODERATION=true
+MODERATOR_IDS=111111111,222222222
+MODERATION_CONTACT_URL=https://t.me/NomeStaff?direct
+MODERATION_AI_MODEL=
+ALDUINO_CAPTURE_GROUP_CONTEXT=false
+```
+
+- Il CSV degli incaricati è ordinato (referente, sostituto). Serve anche il ruolo
+  admin corrente nel gruppo; `ADMIN_IDS` e la proprietà del gruppo da soli
+  non danno accesso alle pratiche. Gli admin Telegram mantengono i consueti
+  strumenti gestionali. Tenere la persona da proteggere fuori da
+  `MODERATOR_IDS` e dalla casella umana, anche se resta proprietaria del
+  gruppo o in `ADMIN_IDS`. Gli alert tecnici generali restano operativi.
+- Entrambi gli incaricati devono avviare il bot. Il membro può usare
+  `/segnala` in DM, anche senza onboarding giochi. Il tocco urgente registra
+  subito il caso; il sostituto viene avvisato dopo cinque minuti senza presa.
+  La ricevuta distingue registrazione, consegna a Telegram, presa e chiusura.
+  La consegna può fallire o, dopo un crash, duplicare un avviso.
+- In assisted, dopo **Ho verificato l’originale**, si può scegliere un warn
+  senza escalation, mute di un'ora, ban
+  o cancellazione con conferma esplicita. Nel supergruppo il ban rimuove
+  anche i messaggi dell'utente. Un esito incerto va verificato nativamente; non ripetere
+  l'azione a tentativi. Revoche mute e ban via Telegram; rettifica del singolo
+  warn dalla sua pratica. Una revoca non ripristina messaggi eliminati.
+- Solo in assisted effettivo, un indice RAM di ID autore/messaggio dura al
+  massimo 60 minuti (4.096 voci); gli ingressi recenti sono temporanei
+  (1.024 voci). Nessun testo nell'indice, nessuna query o chiamata IA per
+  costruirlo. Un messaggio precedente all'attivazione, scaduto, inoltrato
+  o ricevuto prima di un riavvio può non avere autore verificabile:
+  in quel caso esaminare il caso e usare eventualmente Telegram nativo.
+  La migrazione del gruppo invalida l'accesso alle pratiche del vecchio ID
+  e le relative azioni; la pulizia dei riferimenti continua.
+- Le descrizioni sono riferimenti a messaggi DM, max 500 caratteri.
+  L'ultimo dettaglio sostituisce il riferimento precedente. Si copiano
+  su richiesta dell'incaricato con protezione Telegram; le copie controllabili
+  sono rimosse best effort. Il ritiro rimuove il contributo personale. Le
+  pratiche chiuse scadono dopo 7 giorni; le aperte vengono sollecitate dopo 7
+  giorni e perdono i riferimenti personali a 30 giorni (un esito incerto
+  richiede i dati minimi per la riconciliazione). Warn e audit effettivi
+  conservano lo storico amministrativo consueto. Telegram, screenshot,
+  notifiche, archivio e backup infrastrutturali hanno limiti propri.
+- Le due tabelle private sono escluse da `/esporta`, dall'intestazione e
+  dall'import del dump logico ordinario. Il replace è bloccato se esistono
+  pratiche private; la coda sopravvive al riavvio con lo stesso DB. Prima di
+  usare dati reali verificare cifratura a riposo e chiavi, accessi DB, backup,
+  archivio Telethon e informativa. Gli amministratori infrastrutturali
+  possono accedere al DB.
+- L'assistente IA è facoltativo, solo bozze generiche da scopi predefiniti.
+  Impostare esplicitamente `MODERATION_AI_MODEL` solo dopo aver verificato
+  ZDR only nel guardrail/account OpenRouter, prezzo e rotta. Il gateway usa
+  una sola route, ZDR, raccolta dati deny, fallback provider spento, budget
+  esistente. Nessun testo delle segnalazioni, dati di casi o memoria nei
+  prompt. I testi locali restano disponibili in caso di guasto. Le bozze
+  pubbliche sono da copiare manualmente.
+
+#### Passaggio Group Help → Alduino
+
+Nel gruppo di prova, con Group Help unico moderatore esterno, creare il
+comando personalizzato (sostituire i segnaposto senza @).
+
+```text
+/personal assistenza Scrivi in privato alla moderazione. Per un'urgenza puoi contattare direttamente lo staff.
+{[Segnala in privato - https://t.me/NOME_BOT?start=segnala]}
+{[Contesta una rimozione - https://t.me/NOME_BOT?start=ricorso]}
+{[Contatto urgente - https://t.me/NOME_CANALE?direct]}
+```
+
+Replicare i tre link nel benvenuto se supportato e nel messaggio fissato,
+indipendente dai bot. Verificare su telefono e desktop. Disabilitare gli
+avvisi globali `@admin` con copie, le azioni sovrapposte di warn/mute/ban e
+il captcha nel primo collaudo; dove possibile lasciare a Group Help solo
+la cancellazione. Un ricorso è la dichiarazione di un utente. Alduino non
+legge il LOG di Group Help. I ricorsi chiusi come filtro da rivedere
+compaiono nel conteggio settimanale della coda.
+
+**Collaudo Telegram da eseguire su test.**
+
+1. Annotare revisione, gruppo, permessi, configurazione e tag di ritorno.
+   Provare il contatto umano con Alduino assente, ricezione entro 60 s,
+   risposta entro 5 min, nessuna copia all'escluso.
+2. Avviare il pilota inbox con la configurazione precedente; in Compose
+   ricreare il servizio bot con la nuova env (restart da solo non basta).
+   Verificare link, ricorso, messaggio sparito, urgenza senza testo,
+   tre contributi sullo stesso link, assegnazione concorrente, referente
+   irraggiungibile, revoca immediata di privilegi e ritiro.
+3. Provare singolarmente antispam e antiflood Group Help come sotto, inclusi
+   7/8/9 messaggi in 10 s, album, link leciti e traffico di gioco.
+4. Solo eliminati i percorsi sovrapposti, passare ad assisted con
+   `EXTERNAL_MODERATION=false`. Usare post e account sacrificabili,
+   post vecchio e nuovo, conferma scaduta, warn, mute, ban, revoca nativa,
+   riconciliazione e persona esclusa. Verificare le reali autorizzazioni.
+5. Con dati sintetici verificare il suggerimento ingressi. Il proprietario
+   può usare Info gruppo → Modifica → Tipo di gruppo → Chi può inviare
+   messaggi → Solo i membri → Approva i nuovi membri. Controllare anche
+   gli inviti alternativi e riesaminare entro 24 ore.
+6. Facoltativamente abilitare un modello per le bozze dopo il collaudo
+   senza IA. Osservare sette giorni di conteggi aggregati e tempi di presa.
+
+**Rollback del pilota integrato.** Passare prima a inbox, delega attiva e modello
+vuoto; verificare pratiche aperte ed esiti incerti. Per tornare off mantenere
+delega e contatto umano. Prima di riabilitare i comandi storici spegnere le
+azioni sovrapposte Group Help e controllare i warn accumulati, perché le soglie
+storiche si riattivano. Non azzerare il DB.
 
 #### Configurazione manuale a cura dello staff
 
@@ -275,7 +414,7 @@ Riferimenti operativi per il collaudo dello staff.
 [Notifiche selettive](https://t.me/s/GroupHelp?q=%231dicembre) ·
 [Conservazione dati Group Help](https://grouphelp.me/privacy).
 
-#### Attivazione e rollback
+#### Attivazione e rollback della sola delega (pilota off)
 
 - Dopo il collaudo della casella privata, registrare i valori precedenti dei flag e
   impostare sull'istanza pilota `EXTERNAL_MODERATION=true`. Si consiglia anche
@@ -298,7 +437,7 @@ archivio Telethon e conservazione dei rami richiedono una verifica separata.
 Il gestore globale degli errori, la cattura del contesto, le callback non gestite
 e gli errori DB delle risposte di Alduino omettono contenuti e identificativi
 personali dai log e dagli alert. Gli altri log applicativi richiedono una verifica
-separata. La casella privata è gestita fuori da Alduino.
+separata. Il contatto umano resta disponibile anche se Alduino è offline.
 
 **Verifiche automatiche** (offline): `tests/integration/test_moderation_traffic.py`
 simula 2.400 update ordinari con memoria accesa e spenta, flood, duplicati,
@@ -306,8 +445,8 @@ provider indisponibile e cicli dei job. Controlla chiamate IA, budget, trasporto
 assenza di sanzioni e funzionamento di `/alduino` esplicito. I test admin e privacy
 coprono comandi e callback obsolete, FSM, ban nativi, economia, XP e log/alert.
 Il collaudo Telegram e Group Help descritto sopra richiede account e permessi
-reali e resta a cura dello staff. Questa versione rimanda coda dei casi, parser
-LOG e IA di moderazione.
+reali e resta a cura dello staff. La coda integrata usa le segnalazioni private.
+I log di Group Help restano separati.
 
 ### Alduino conversazionale
 

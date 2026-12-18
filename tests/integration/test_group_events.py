@@ -79,3 +79,18 @@ async def test_change_in_other_group_ignored(session, user_factory):
         _event(target_id=54, old="member", new="kicked", actor_id=7, chat_id=-100111), session
     )
     assert await _banned(session, 54) is False
+
+
+async def test_demoted_moderator_requeues_case(session, monkeypatch):
+    from config_data.config import settings
+    from services import moderation_cases as mod
+    monkeypatch.setattr(settings, "moderation_pilot", "inbox")
+    monkeypatch.setattr(settings, "moderator_ids", [70])
+    monkeypatch.setattr(settings, "moderation_contact_url", "https://t.me/Staff")
+    row = await mod.submit(session, GROUP_ID, 50, "one")
+    case = await mod.get_case(session, GROUP_ID, row.case_id)
+    await mod.claim(session, case, 70)
+    await session.commit()
+    await on_chat_member(_event(target_id=70, old="administrator", new="member", actor_id=7), session)
+    await session.refresh(case)
+    assert case.status == "open" and case.assignee is None

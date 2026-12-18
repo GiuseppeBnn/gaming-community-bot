@@ -81,6 +81,10 @@ Campi importanti:
 - **Contesto Alduino**: `alduino_capture_group_context` abilita sia scrittura sia lettura del transcript ambientale; `alduino_group_context_messages` / `_chars` limitano ciò che esce, `alduino_group_memory_rows` limita il rolling transcript locale. La cattura completa richiede privacy mode Telegram disabilitata
 - `ai_cooldown_seconds: int` (default 10) — cooldown condiviso comandi AI/chat per non-admin
 - `external_moderation: bool = False` — delega delle azioni disciplinari per tutta l’istanza (§18).
+- `moderation_pilot: off|inbox|assisted`, default off; `moderator_ids` CSV ordinato,
+  `moderation_contact_url` Telegram verificato e `moderation_ai_model` vuoti di default.
+  I comandi storici usano `settings.legacy_moderation`; le azioni dei casi usano
+  `settings.case_actions` e richiedono la configurazione completa.
 - `warn_mute_threshold: int` (default 3), `warn_ban_threshold: int` (default 5), `warn_mute_duration_seconds: int` (default 3600) — sistema warn admin
 - **XP quiz** (evento, uncapped): `quiz_xp_participation` (20, per ≥1 risposta), `quiz_xp_per_correct` (10, per risposta giusta), `quiz_xp_podium_first/second/third` (50/30/20, bonus podio)
 - **Premi quiz per-rango**: `quiz_default_first` (1000), `quiz_default_second` (500), `quiz_default_third` (250), `quiz_default_consolation` (100) — default suggeriti nella creazione; `quiz_participation_floor_ratio` (0.2) + `quiz_participation_floor_min` (25) → minimo garantito = `max(floor_min, round(consolation*ratio))` (limitato alla consolazione), condiviso da quiz e guess/sound
@@ -254,6 +258,7 @@ Dichiarato **in un posto solo**: `handlers/__init__.py`, come tupla `ROUTERS` + 
 # handlers/__init__.py
 ROUTERS: tuple[Router, ...] = (
     group_events.router,    # migrazione/chat_member: ordine indifferente
+    reports.router,         # prompt privati prima delle FSM dei giochi
     onboarding.router,
     economy.router,
     admin_betting.router,   # ← DEVE stare prima di betting
@@ -296,7 +301,7 @@ azione non è più rivendicata da alcun filtro (§26).
 
 ### Contratto globale delle callback tipizzate
 
-Le 21 factory correnti vivono tutte in `handlers.callbacks`, deliberatamente senza import di
+Le factory correnti vivono tutte in `handlers.callbacks`, deliberatamente senza import di
 handler: tastiere, `event_types/` e altri producer possono costruire lo stesso contratto senza
 creare dipendenze fra handler. Ogni producer esterno usa `.pack()` e ogni consumer riceve
 l'oggetto gia' validato dal filtro `Factory.filter(F.action == ...)`; non si fa parsing di
@@ -308,6 +313,8 @@ il prefisso senza copiarlo in una stringa. `common.router`, ultimo, risponde ai 
 | Factory (prefisso) | Campi | Wire `.pack()` con separatori vuoti |
 | --- | --- | --- |
 | `AdminCb` (`adm`) | `action`, `key: str \| None`, `item_id: int \| None` | `adm:home::`; `adm:users::2` |
+| `ReportCb` (`rpt`) | `action`, `ref` | `rpt:status:<ref>` |
+| `ModCaseCb` (`mc`) | `action`, `ref`, `version`, `arg` | `mc:view:<ref>:3:` |
 | `ShopCb` (`shop`) | `action`, `key: str \| None` | `shop:list:`; `shop:exec:<key>` |
 | `RulesCb` (`rules`) | `action` | `rules:accept` |
 | `LeaderboardCb` (`lead`) | `action`, `board: str \| None` | `lead:close:`; `lead:show:<board>` |
@@ -418,7 +425,8 @@ stretto. Fix per supergruppi: nessun impatto; per gruppi base: convertire in sup
 disattivare l'opzione per riconoscere gli admin del gruppo.
 
 **Gating a livello di router (obbligatorio per i router 100% admin).** I router interamente
-admin — `schedule`, `events`, `admin`, `admin_dashboard`, `admin_betting`, `backup` — montano il
+admin — `schedule`, `events`, `admin`, `admin_dashboard`, `admin_betting`, `backup`,
+`admin_moderation` — montano il
 filtro alla radice del router, non solo sui singoli handler:
 
 ```python
@@ -441,6 +449,7 @@ Tutti i redirect gruppo → privato usano `?start=<payload>`.
 
 | Payload | Handler | Destinazione |
 |---|---|---|
+| `segnala` / `ricorso` | `reports.report_start` / `common.cmd_start` | Ingresso riservato in DM prima del gate giochi |
 | `help` | `common.cmd_start` | Mostra guida comandi |
 | `spiega_<cmd>` | `common.cmd_start` → `help_content.render_command_or_hint` | Man page del comando `<cmd>` (dal bottone di `/spiega_comando` nel gruppo) |
 | `manage_bets` | `common.cmd_start` | Apre pannello admin scommesse (`admin_betting._show_event_list`) |
@@ -1187,8 +1196,39 @@ le azioni disabilitate; il menu Telegram usa `command_enabled` come già previst
 Valuta, XP, giochi e sync nativo `chat_member`/`User.is_banned` restano operativi.
 Il flag vale per l'intera istanza, anche da altre chat: attivarlo solo su un pilota
 con un unico gruppo moderato. Group Help gestisce solo cancellazioni spam/flood; lo staff
-usa Telegram per le sanzioni. Nessuna chiamata IA o coda aggiuntiva per la moderazione.
+usa Telegram per le sanzioni. Con pilota off non ci sono chiamate IA o coda aggiuntiva per la moderazione.
 La procedura manuale, l'attivazione e il rollback sono documentati in README.
+
+### Pilota privato integrato
+
+- In modalità inbox o assisted, le sanzioni storiche sono sempre bloccate.
+  Assisted richiede anche EXTERNAL_MODERATION=false e configurazione completa.
+  Per coda e azioni servono DM, elenco MODERATOR_IDS, is_admin e verifica live
+  del ruolo; il proprietario fuori elenco resta escluso. Per le azioni
+  verificare i diritti effettivi dell'operatore e del bot e il target.
+- `moderation_cases` e `moderation_reports` sono le sole tabelle nuove,
+  create via create_all. Riferimenti opachi, deduplica sul gruppo/originale,
+  una riga per segnalante, transizioni mediante versione SQL, esiti incerti
+  persistenti. Servizi no-commit; gli handler/job chiudono la transazione
+  prima di Telegram/IA. L'azione warn è atomica con audit, senza escalation;
+  ban locale solo su successo certo nel nuovo percorso.
+- `reports` intercetta risposte a prompt privati con ForceReply, TTL 10 min,
+  nessuna FSM gioco. `admin_moderation` ha filtri admin di radice e accessi
+  verificati per caso. Callback tipizzate `ReportCb` e `ModCaseCb`, senza
+  contenuti. Versioni e token temporanei proteggono conferme e anteprime.
+- Lo scheduler esistente consegna avvisi indipendenti e pulisce i dati
+  anche se il pilota è spento. Retention 7 giorni dalla chiusura, 30 giorni
+  per i riferimenti delle aperte; copie Telegram best effort. Le due tabelle
+  restano fuori dall'export logico e dall'import; replace con casi presenti
+  viene rifiutato.
+- L'indice volatile separato dalla memoria ambientale conserva al massimo
+  4.096 coppie ID e scadenza per 60 minuti in assisted effettivo. Gli ingressi
+  osservati hanno finestra di 60 minuti e cap 1.024. I segnali usano soltanto
+  episodi confermati, senza sanzioni automatiche.
+- Le bozze opzionali `moderation_draft` usano il gateway OpenRouter esistente,
+  lane openrouter_other, ZDR, deny e fallback provider disattivato. Prompt
+  costanti da intenzioni chiuse, niente contenuto del caso o transcript.
+  Nessuna IA per conversazione ordinaria, urgenze o job.
 
 ### admin_service (DB-side, no-commit — §5)
 
@@ -1224,12 +1264,13 @@ successivo (la cache del middleware ha comunque un TTL di sicurezza).
 > (nome/wallet ripopolati al primo contatto), altrimenti il primo update dell'utente creerebbe una riga
 > *non* bannata e scavalcherebbe il middleware. Un clear su riga assente è un no-op.
 
-> **Invariante**: il ban bot-level si applica sull'**intenzione** dell'admin, **indipendentemente** dal
+> **Invariante dei percorsi storici**: il ban bot-level si applica sull'**intenzione** dell'admin, **indipendentemente** dal
 > fatto che la rimozione Telegram (`moderation_service.ban`) riesca. Un fallimento della rimozione dal
 > gruppo (utente già uscito, target admin, permessi mancanti) **non deve** lasciare l'utente libero di
 > usare il bot in privato: `set_user_banned(True)` va chiamato comunque, segnalando l'eventuale
 > mancata rimozione come avviso non bloccante. **Vietato** annidare `set_user_banned(True)` dentro un
-> `if ok:` legato all'esito del ban Telegram.
+> `if ok:` legato all'esito del ban Telegram. Nel nuovo percorso dal caso, il ban locale
+> segue invece il successo certo o la riconciliazione verificata del ban nativo.
 
 ### moderation_service (Telegram-side, no DB)
 
@@ -2353,7 +2394,7 @@ o il registry che smette di servirla).
 - [ ] Nuovi service method coperti da integration test
 - [ ] Azioni admin mutanti loggate via `log_action` + guard self/bot-target; nuovi comandi AI con cap di lunghezza, input clippato, output `parse_mode=None`, nessun filtro moderazione nel payload
 - [ ] Nuovi check admin via `is_admin`; nuovi **tipi-evento** via spec `EventType` registrata in `register_builtin` (mai `if/elif` in hub/scheduler, §18.2/regola 25); quiz: handler `poll_answer` registrato
-- [ ] **Backup/export** (§25): nuove tabelle ⇒ entrano automaticamente nell'export (`Base.metadata.sorted_tables`); IO file solo via `utils.atomic_io`; nessuna nuova lettura non-streaming su tabelle grandi; archivio chat resta opt-in e non bloccante
+- [ ] **Backup/export** (§25): nuove tabelle ⇒ entrano automaticamente nell'export (`Base.metadata.sorted_tables`), eccetto le due tabelle private di moderazione; IO file solo via `utils.atomic_io`; nessuna nuova lettura non-streaming su tabelle grandi; archivio chat resta opt-in e non bloccante
 
 ---
 
@@ -2370,14 +2411,15 @@ serializza i run sull'archivio chat.
 
 ### 25.1 Esportazione stato (`state_export`)
 
-Dump **logico engine-agnostico** (SQLite↔Postgres) di **tutte** le tabelle (`Base.metadata.sorted_tables`,
+Dump **logico engine-agnostico** (SQLite↔Postgres) delle tabelle esportabili (`Base.metadata.sorted_tables`,
 ordine FK-safe) in **JSONL gzip**: header (`schema_version`, `created_at`, dialect, conteggi) + una riga
 `{"t","r"}` per riga DB. Solo `datetime/date` hanno (de)serializzazione speciale; tutto il resto è
 JSON-native. Snapshot pubblicati **atomicamente** + ruotati (`backup_state_keep`) + `state-latest.jsonl.gz`
 (hardlink, swap atomico) + sidecar `.sha256`. `import_state(session, src, mode)`: verifica sha256 + schema,
 `mode="empty"` (rifiuta DB non vuoto, caso migrazione) o `mode="replace"` (svuota, distruttivo). **No-commit**
-(§5): il caller (CLI/handler) committa. Le **nuove tabelle entrano nell'export automaticamente** — nessun
-elenco da mantenere.
+(§5): il caller (CLI/handler) committa. Le nuove tabelle entrano automaticamente salvo `moderation_cases` e
+`moderation_reports`, escluse anche da header e import. Il restore replace
+è bloccato in presenza di pratiche private.
 
 ### 25.2 Archivio chat (`chat_archive`, MTProto/Telethon)
 

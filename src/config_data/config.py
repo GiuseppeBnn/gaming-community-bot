@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import re
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
@@ -152,6 +153,39 @@ class Settings(BaseSettings):
 
     # Delegate disciplinary actions for the entire bot instance.
     external_moderation: bool = False
+    moderation_pilot: Literal["off", "inbox", "assisted"] = "off"
+    moderator_ids: Annotated[list[int], NoDecode] = []
+    moderation_contact_url: str = ""
+    moderation_ai_model: str = ""
+
+    @property
+    def legacy_moderation(self) -> bool:
+        return not self.external_moderation and self.moderation_pilot == "off"
+
+    @property
+    def case_actions(self) -> bool:
+        return not self.external_moderation and self.moderation_pilot == "assisted"
+
+    @property
+    def moderation_configured(self) -> bool:
+        return self.moderation_pilot != "off" and bool(
+            self.moderator_ids and self.moderation_contact_url
+        )
+
+    @field_validator("moderator_ids", mode="before")
+    @classmethod
+    def parse_moderator_ids(cls, value: object) -> list[int]:
+        return list(dict.fromkeys(i for i in cls.parse_admin_ids(value) if 0 < i < 2**63))
+
+    @field_validator("moderation_contact_url")
+    @classmethod
+    def validate_moderation_contact(cls, value: str) -> str:
+        value = value.strip()
+        if not re.fullmatch(r"https://t\.me/[A-Za-z][A-Za-z0-9_]{3,31}(?:\?direct)?", value):
+            return ""
+        if value.removeprefix("https://t.me/").partition("?")[0].lower() in {"joinchat", "share", "proxy", "socks", "addstickers"}:
+            return ""
+        return value
 
     # Warn/strike system (admin moderation)
     warn_mute_threshold: int = 3       # active warnings → auto-mute

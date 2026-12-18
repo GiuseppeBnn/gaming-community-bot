@@ -528,8 +528,8 @@ class TestSchedulerLoop:
             await schedule.scheduler_loop(object())
 
         assert handled == [1, 2, 3], f"the tick stopped early: {handled}"
-        assert len(opened) == 4  # discovery + three execution sessions
-        assert len({id(s) for s in opened}) == 4
+        assert len(opened) == 5  # discovery + three execution sessions + moderation retention
+        assert len({id(s) for s in opened}) == 5
 
     async def test_the_loop_waits_the_configured_interval(self, monkeypatch):
         slept: list[float] = []

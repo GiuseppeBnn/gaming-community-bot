@@ -255,3 +255,8 @@ eseguita solo su PostgreSQL. Non c'è Alembic.
 | aggiungere una colonna | `database/models.py` **+** voce in `_MIGRATIONS` (`database/connection.py`) |
 | capire il giudizio delle risposte libere | `services/guess_judge.py` + STEERING §19.b |
 | ripristinare dati dopo una migrazione DB | `scripts/import_state.py` + STEERING §25 |
+
+### Moderazione integrata (pilota)
+
+- `handlers/reports.py`, `handlers/admin_moderation.py`, `keyboards/moderation_kb.py` — ingressi DM e coda staff.
+- `services/moderation_cases.py`, `moderation_notifications.py`, `moderation_actions.py`, `moderation_evidence.py`, `moderation_links.py`, `moderation_drafts.py` — dati privati, consegna, azioni, indice temporaneo, link, testi generici.
