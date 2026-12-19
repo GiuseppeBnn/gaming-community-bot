@@ -457,5 +457,7 @@ async def cb_unhandled(callback: CallbackQuery) -> None:
     Keep the warning fixed for deduplication. Callback data can include user
     IDs and arbitrary input that must stay out of logs and admin alerts.
     """
-    log.warning("Unhandled callback")
+    from handlers.callbacks import ModCaseCb, ReportCb
+    if not (callback.data or "").startswith((f"{ModCaseCb.__prefix__}:", f"{ReportCb.__prefix__}:")):
+        log.warning("Unhandled callback")
     await callback.answer(_UNHANDLED_CALLBACK)

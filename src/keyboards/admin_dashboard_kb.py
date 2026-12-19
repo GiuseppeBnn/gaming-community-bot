@@ -12,12 +12,12 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from handlers.callbacks import AdminCb, EventCb
+from handlers.callbacks import AdminCb, EventCb, ModCaseCb
 
 PAGE_SIZE = 8
 
 
-def home_kb() -> InlineKeyboardMarkup:
+def home_kb(moderation: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="📊 Statistiche", callback_data=AdminCb(action="stats").pack())
     b.button(text="🏆 Classifica", callback_data=AdminCb(action="lead").pack())
@@ -26,8 +26,10 @@ def home_kb() -> InlineKeyboardMarkup:
     b.button(text="💰 Economia", callback_data=AdminCb(action="econ").pack())
     b.button(text="🧾 Audit", callback_data=AdminCb(action="audit").pack())
     b.button(text="❓ Comandi", callback_data=AdminCb(action="help").pack())
+    if moderation:
+        b.button(text="🛡 Moderazione", callback_data=ModCaseCb(action="queue").pack())
     b.button(text="✖ Chiudi", callback_data=AdminCb(action="close").pack())
-    b.adjust(2, 1, 2, 2, 1)
+    b.adjust(2, 1, 2, 2, 1, 1)
     return b.as_markup()
 
 

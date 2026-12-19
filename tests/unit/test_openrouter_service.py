@@ -250,3 +250,19 @@ async def test_invalid_json_settles_conservatively_and_allows_failover(openroute
     assert len(settlements) == 1
     assert settlements[0][1]["status"] == "malformed"
     assert settlements[0][1]["actual_microusd"] is None
+
+
+async def test_moderation_draft_route_is_one_model_no_fallback(openrouter, monkeypatch):
+    from services import moderation_drafts
+    monkeypatch.setattr(ai_service.settings, "moderation_ai_model", "test/synthetic")
+    reserve, settlements = openrouter
+    with aioresponses() as mocked:
+        mocked.post(ai_service.settings.openrouter_url, payload=_response("Grazie per la pazienza."))
+        assert await moderation_drafts.generate("ack") == "Grazie per la pazienza."
+    sent = next(iter(mocked.requests.values()))[0].kwargs["json"]
+    assert sent["models"] == ["test/synthetic"]
+    assert sent["provider"]["allow_fallbacks"] is False
+    assert sent["provider"]["zdr"] is True
+    assert sent["provider"]["data_collection"] == "deny"
+    assert reserve.kwargs["feature"] == "moderation_draft"
+    assert settlements[0][1]["status"] == "completed"

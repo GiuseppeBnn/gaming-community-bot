@@ -115,3 +115,18 @@ async def test_storage_failure_and_disabled_capture_never_block_update(monkeypat
     monkeypatch.setattr(middleware.settings, "alduino_capture_group_context", False)
     assert await instance(handler, event, {}) == 42
     broken.assert_awaited_once()
+
+
+async def test_moderation_index_failure_is_isolated(monkeypatch, caplog):
+    monkeypatch.setattr(middleware.settings, "alduino_capture_group_context", False)
+    monkeypatch.setattr(middleware.moderation_evidence, "active", lambda: True)
+    def broken(_message):
+        raise RuntimeError("PRIVATE_SENTINEL")
+    monkeypatch.setattr(middleware.moderation_evidence, "observe", broken)
+    handler = AsyncMock(return_value="handled")
+    instance = middleware.GroupContextMiddleware()
+    event = SimpleNamespace(message=_message(), edited_message=None)
+    assert await instance(handler, event, {}) == "handled"
+    edited = SimpleNamespace(message=None, edited_message=_message())
+    assert await instance(handler, edited, {}) == "handled"
+    assert "PRIVATE_SENTINEL" not in caplog.text

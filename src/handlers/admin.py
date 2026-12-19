@@ -84,7 +84,7 @@ EXTERNAL_MODERATION_NOTICE = "La moderazione è gestita dallo staff tramite Tele
 
 
 async def _skip_external_moderation(message: Message) -> bool:
-    if not settings.external_moderation:
+    if settings.legacy_moderation:
         return False
     if message.chat.type == ChatType.PRIVATE:
         await message.reply(EXTERNAL_MODERATION_NOTICE)
@@ -550,13 +550,13 @@ async def cmd_warn(message: Message, command: CommandObject, db_session: AsyncSe
 
 @router.message(Command("warns"), IsAdminFilter())
 async def cmd_warns(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
-    if settings.external_moderation and message.chat.type != ChatType.PRIVATE:
+    if not settings.legacy_moderation and message.chat.type != ChatType.PRIVATE:
         return
     target = await _resolve_or_warn(message, db_session, command)
     if target is None:
         return
     warns = await admin_service.active_warnings(db_session, target.tg_id)
-    prefix = "📋 Storico locale\n" if settings.external_moderation else ""
+    prefix = "📋 Storico locale\n" if not settings.legacy_moderation else ""
     if not warns:
         await message.reply(f"{prefix}✅ {target.display_name} non ha warn attivi.")
         return
@@ -730,12 +730,14 @@ def render_panel_help() -> str:
     moderation = (
         "🛡️ <b>Moderazione delegata</b>\n"
         "/warns (storico locale, solo in privato)\n\n"
-        if settings.external_moderation else
+        if not settings.legacy_moderation else
         "🛡️ <b>Moderazione</b> (reply o @u/ID)\n"
         "/ban /sban /kick · /mute [10m] /unmute\n\n"
         "⚠️ <b>Warn</b>\n"
         "/warn [motivo] · /warns · /unwarn\n\n"
     )
+    if settings.moderation_pilot != "off":
+        moderation = moderation.replace("Moderazione delegata", "Moderazione privata · /admin")
     return (
         "❓ <b>Comandi admin</b>\n\n"
         "💰 <b>Valuta</b>\n"

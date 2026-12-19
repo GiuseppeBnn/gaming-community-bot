@@ -263,16 +263,21 @@ async def add_warning(
     reason: str | None,
 ) -> int:
     """Add an active warning. Returns the new count of active warnings. No commit."""
-    session.add(
-        Warning(
-            user_tg_id=user_tg_id,
-            group_id=group_id,
-            issued_by_tg_id=issued_by_tg_id,
-            reason=(reason or None) and reason[:256],
-        )
-    )
-    await session.flush()
+    await create_warning(session, user_tg_id, group_id, issued_by_tg_id, reason)
     return await active_warning_count(session, user_tg_id)
+
+
+async def create_warning(
+    session: AsyncSession, user_tg_id: int, group_id: int,
+    issued_by_tg_id: int, reason: str | None,
+) -> Warning:
+    warning = Warning(
+        user_tg_id=user_tg_id, group_id=group_id, issued_by_tg_id=issued_by_tg_id,
+        reason=(reason or None) and reason[:256],
+    )
+    session.add(warning)
+    await session.flush()
+    return warning
 
 
 async def active_warnings(session: AsyncSession, user_tg_id: int) -> list[Warning]:

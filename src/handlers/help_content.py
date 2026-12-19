@@ -57,6 +57,8 @@ ADMIN_CATEGORIES = (
 )
 
 _COMMANDS: list[CommandDoc] = [
+    CommandDoc("segnala", "Segnalazioni riservate in privato", "❓ Aiuto",
+               enabled=lambda: settings.moderation_configured),
     # --- 👤 Profilo & Economia ---
     CommandDoc(
         "start", "Avvia il bot e apri il menu principale", "👤 Profilo & Economia",
@@ -239,6 +241,8 @@ _COMMANDS: list[CommandDoc] = [
     # ===================== ADMIN =====================
     CommandDoc("admin", "Pannello admin (stats · eventi · utenti)", "🔧 Pannelli",
                usage="/admin", admin_only=True),
+    CommandDoc("guidamod", "Guida rapida per i moderatori in privato", "🛡️ Moderazione",
+               usage="/guidamod", admin_only=True, enabled=lambda: settings.moderation_configured),
     CommandDoc("gestisci_scommesse", "Pannello gestione scommesse", "🔧 Pannelli",
                usage="/gestisci_scommesse", admin_only=True),
     CommandDoc("credita", "Accredita CoInn a un utente", "💰 Valuta & XP",
@@ -257,31 +261,31 @@ _COMMANDS: list[CommandDoc] = [
                usage="/set_xp @utente <n>", admin_only=True),
     CommandDoc("ban", "Banna un utente dal gruppo", "🛡️ Moderazione",
                usage="/ban (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation,
+               enabled=lambda: settings.legacy_moderation,
                details="Rimuove l'utente dal gruppo e lo rende <b>muto al bot</b>: non riceverà più "
                        "risposte da nessuna parte, nemmeno in privato. I suoi dati restano intatti; "
                        "<code>/sban</code> ripristina tutto."),
     CommandDoc("sban", "Revoca il ban", "🛡️ Moderazione",
                usage="/sban (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("kick", "Espelli un utente", "🛡️ Moderazione",
                usage="/kick (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("mute", "Silenzia un utente", "🛡️ Moderazione",
                usage="/mute [10m] (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("unmute", "Riattiva un utente silenziato", "🛡️ Moderazione",
                usage="/unmute (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("warn", "Ammonisci un utente", "🛡️ Moderazione",
                usage="/warn [motivo] (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("warns", "Elenca i warn attivi di un utente", "🛡️ Moderazione",
                usage="/warns (reply o @utente/ID)", admin_only=True,
                details="Con moderazione delegata, consulta in privato lo storico locale dei warn."),
     CommandDoc("unwarn", "Rimuove un warn a un utente", "🛡️ Moderazione",
                usage="/unwarn (reply o @utente/ID)", admin_only=True,
-               enabled=lambda: not settings.external_moderation),
+               enabled=lambda: settings.legacy_moderation),
     CommandDoc("info", "Dossier completo di un utente", "📊 Info",
                usage="/info (reply o @utente/ID)", admin_only=True),
     CommandDoc("cerca", "Cerca utenti per nome/username", "📊 Info",

@@ -9,6 +9,7 @@ back to `admin_ids` only) — never grant elevated powers on uncertainty.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -104,3 +105,34 @@ class IsAdminCallbackFilter(Filter):
         return callback.from_user is not None and await is_admin(
             callback.bot, callback.from_user.id
         )
+
+
+async def lost_moderation_role(bot: Bot, group: int, user_id: int) -> bool:
+    """Only a confirmed demotion or removal can release a colleague's case."""
+    if user_id not in settings.moderator_ids:
+        return True
+    try:
+        member = await bot.get_chat_member(group, user_id, request_timeout=5)
+    except Exception:
+        return False
+    return member.status not in ("administrator", "creator")
+
+
+async def moderation_staff(bot: Bot | None, user_id: int, right: str = "") -> bool:
+    """Case access always requires a current, independently verified role."""
+    group = group_registry.get_group_id()
+    if (not settings.moderation_configured or not group or bot is None
+            or user_id not in settings.moderator_ids):
+        return False
+    try:
+        async with asyncio.timeout(5):
+            if not await is_admin(bot, user_id):
+                return False
+            member = await bot.get_chat_member(group, user_id, request_timeout=5)
+    except Exception as exc:
+        log.info("Moderation role unavailable: %s", type(exc).__name__)
+        return False
+    return group == group_registry.get_group_id() and (
+        member.status == "creator" or
+        member.status == "administrator" and (not right or bool(getattr(member, right, False)))
+    )

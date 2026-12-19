@@ -67,11 +67,15 @@ def _map_error(err: str) -> str:
     return f"Errore Telegram: {err[:100]}"
 
 
-async def ban(bot: Bot, chat_id: int, tg_id: int) -> tuple[bool, str]:
+async def ban(bot: Bot, chat_id: int, tg_id: int, *, strict: bool = False) -> tuple[bool, str]:
     try:
+        if strict:
+            return bool(await bot.ban_chat_member(chat_id=chat_id, user_id=tg_id, request_timeout=10)), ""
         await bot.ban_chat_member(chat_id=chat_id, user_id=tg_id)
         return True, ""
     except Exception as e:  # noqa: BLE001 — map all Telegram errors to a reason
+        if strict:
+            raise
         return False, _map_error(str(e))
 
 
@@ -92,16 +96,23 @@ async def kick(bot: Bot, chat_id: int, tg_id: int) -> tuple[bool, str]:
     return True, ""
 
 
-async def mute(bot: Bot, chat_id: int, tg_id: int, duration_seconds: int) -> tuple[bool, str]:
+async def mute(bot: Bot, chat_id: int, tg_id: int, duration_seconds: int, *, strict: bool = False) -> tuple[bool, str]:
     until_ts = int(
         (datetime.now(tz=timezone.utc) + timedelta(seconds=duration_seconds)).timestamp()
     )
     try:
+        if strict:
+            return bool(await bot.restrict_chat_member(
+                chat_id=chat_id, user_id=tg_id, permissions=_MUTED_PERMS,
+                until_date=until_ts, request_timeout=10,
+            )), ""
         await bot.restrict_chat_member(
             chat_id=chat_id, user_id=tg_id, permissions=_MUTED_PERMS, until_date=until_ts
         )
         return True, ""
     except Exception as e:  # noqa: BLE001
+        if strict:
+            raise
         return False, _map_error(str(e))
 
 

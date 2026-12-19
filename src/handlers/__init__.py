@@ -32,6 +32,8 @@ from handlers import (
     admin,
     admin_betting,
     admin_dashboard,
+    admin_moderation,
+    reports,
     backup,
     badges,
     betting,
@@ -58,6 +60,7 @@ from handlers import (
 #: Every router, in the order the dispatcher must try them. See the module docstring.
 ROUTERS: tuple[Router, ...] = (
     group_events.router,
+    reports.router,
     onboarding.router,
     economy.router,
     admin_betting.router,   # must precede betting (catch-all deny for admin_bet:*)
@@ -70,6 +73,7 @@ ROUTERS: tuple[Router, ...] = (
     images.router,          # explicit admin command before quiz/guess free-text FSMs
     admin.router,
     admin_dashboard.router,
+    admin_moderation.router,
     events.router,
     poll_vote.router,       # public poll_answer tracking; disjoint update type
     quiz.router,

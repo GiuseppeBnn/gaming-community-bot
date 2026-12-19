@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 _PRIVATE_COMMANDS = [
     BotCommand(command="start", description="Menu principale"),
+    BotCommand(command="segnala", description="Segnalazioni riservate"),
     BotCommand(command="profilo", description="Il tuo profilo"),
     BotCommand(command="saldo", description="Saldo e ultimi movimenti"),
     BotCommand(command="storico", description="Cronologia completa"),
@@ -91,6 +92,7 @@ _GROUP_COMMANDS = [
 # the per-chat / chat-administrators scopes (never in the public lists, §18).
 _ADMIN_EXTRA_COMMANDS = [
     BotCommand(command="admin", description="🔧 Pannello admin"),
+    BotCommand(command="guidamod", description="🛡 Guida rapida per i moderatori"),
     BotCommand(command="gestisci_scommesse", description="🔧 Gestione scommesse"),
     BotCommand(command="eventi", description="🎬 Hub eventi"),
     BotCommand(command="immagine", description="🖼️ Prova il generatore immagini"),
@@ -114,6 +116,7 @@ _ADMIN_EXTRA_COMMANDS = [
     BotCommand(command="mute", description="🛡️ Silenzia un utente"),
 ]
 _ADMIN_COMMANDS = _PRIVATE_COMMANDS + _ADMIN_EXTRA_COMMANDS
+_GROUP_ADMIN_COMMANDS = [c for c in _ADMIN_COMMANDS if c.command not in ("segnala", "guidamod")]
 
 
 def _enabled_commands(commands: list[BotCommand]) -> list[BotCommand]:
@@ -236,16 +239,21 @@ async def main() -> None:
     #  • the configured group's administrators.
     for admin_id in settings.admin_ids:
         try:
+            commands = _enabled_commands(_ADMIN_COMMANDS)
+            if admin_id not in settings.moderator_ids:
+                commands = [c for c in commands if c.command != "guidamod"]
             await bot.set_my_commands(
-                _enabled_commands(_ADMIN_COMMANDS), scope=BotCommandScopeChat(chat_id=admin_id)
+                commands, scope=BotCommandScopeChat(chat_id=admin_id)
             )
         except Exception:  # noqa: BLE001 — chat may not exist yet; non-fatal
             logger.warning("Comandi admin non registrati per %s (chat non avviata?)", admin_id)
     group_id = group_registry.get_group_id()
+    if settings.moderation_pilot != "off" and not (group_id and settings.moderation_configured):
+        logger.warning("Moderation pilot configuration incomplete")
     if group_id:
         try:
             await bot.set_my_commands(
-                _enabled_commands(_ADMIN_COMMANDS), scope=BotCommandScopeChatAdministrators(chat_id=group_id)
+                _enabled_commands(_GROUP_ADMIN_COMMANDS), scope=BotCommandScopeChatAdministrators(chat_id=group_id)
             )
         except Exception:  # noqa: BLE001
             logger.warning("Comandi admin di gruppo non registrati (group_id=%s)", group_id)

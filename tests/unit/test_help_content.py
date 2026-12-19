@@ -147,7 +147,7 @@ class TestAlduinoReference:
     def test_is_generated_from_the_public_catalog(self):
         reference = render_alduino_reference()
         for command in _COMMANDS:
-            if not command.admin_only:
+            if not command.admin_only and help_content.command_enabled(command.name):
                 assert f"/{command.name}" in reference
 
     def test_never_leaks_admin_commands_or_html(self):
@@ -165,7 +165,7 @@ class TestAlduinoReference:
 
         reference = render_alduino_reference()
         for command in _COMMANDS:
-            if command.admin_only:
+            if command.admin_only or not help_content.command_enabled(command.name):
                 continue
             usage = command.usage or f"/{command.name}"
             details = html.unescape(re.sub(r"<[^>]+>", "", command.details)).replace("\n", " ")
