@@ -8,7 +8,6 @@ from datetime import datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, CopyTextButton, InlineKeyboardButton, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,27 +84,6 @@ async def render(callback: CallbackQuery, text: str, *rows: list[InlineKeyboardB
     elif callback.message.text != text or callback.message.reply_markup != markup:
         await callback.message.edit_text(text, reply_markup=markup,
                                          parse_mode=None, disable_web_page_preview=True)
-
-
-@router.message(Command("guidamod"))
-async def cmd_guide(message: Message, db_session: AsyncSession) -> None:
-    await db_session.commit()
-    if not await moderation_staff(message.bot, message.from_user.id):
-        return
-    lines = [
-        "🛡 <b>Come gestire una segnalazione</b>",
-        "1. Tocca <b>Apri coda</b> e poi <b>Prendi</b>. Parti dai casi 🔴.",
-        "2. Leggi l’originale o i dettagli riservati. Se sei coinvolto, tocca <b>Cedi il caso</b>.",
-        "3. Ti manca qualcosa? Tocca <b>Rispondi → Chiedi dettagli</b>.",
-        "4. Tocca <b>Chiudi</b> e scegli l’esito. Alduino lo invia in privato a chi ha segnalato.",
-    ]
-    if settings.case_actions:
-        lines.append("Prima di chiudere, se serve una sanzione, leggi l’originale e tocca "
-                     "<b>Ho verificato l’originale</b>. Scegli l’azione e conferma.")
-    else:
-        lines.append("Se serve una sanzione, applicala direttamente su Telegram.")
-    await message.answer("\n\n".join(lines), protect_content=True,
-                         reply_markup=keyboard([button("Apri coda", "queue")]))
 
 
 async def queue(callback: CallbackQuery, session: AsyncSession, tab: str = "open", page: int = 0) -> None:

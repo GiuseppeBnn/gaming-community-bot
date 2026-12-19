@@ -692,12 +692,19 @@ async def test_staff_context_same_affected_and_delivery_after_revocation(tg, ses
 
 async def test_private_guide_and_queue_button(tg, session, monkeypatch):
     async def guide(actor, chat=None):
-        await staff.router.propagate_event("message", tg.message(actor, "/guidamod", chat=chat),
-                                           bot=tg.bot, db_session=session)
+        await reports.router.propagate_event("message", tg.message(actor, "/guidamod", chat=chat),
+                                             bot=tg.bot, db_session=session)
 
     await guide(FIRST, GROUP)
-    await guide(OUTSIDER)
     assert not any(isinstance(c, SendMessage) for c in tg.calls)
+    for actor in (REPORTER, OUTSIDER):
+        await guide(actor)
+        denied = tg.last(actor)
+        assert "/segnala" in denied.text and denied.reply_markup is None
+    tg.denied.add(FIRST)
+    await guide(FIRST)
+    assert tg.last(FIRST).reply_markup is None
+    tg.denied.clear()
     await guide(FIRST)
     message = tg.last(FIRST)
     assert message.protect_content and "direttamente su Telegram" in message.text
@@ -709,6 +716,9 @@ async def test_private_guide_and_queue_button(tg, session, monkeypatch):
     monkeypatch.setattr(settings, "external_moderation", False)
     await guide(FIRST)
     assert "Ho verificato l’originale" in tg.last(FIRST).text
+    monkeypatch.setattr(settings, "moderation_pilot", "off")
+    await guide(FIRST)
+    assert "non è attiva" in tg.last(FIRST).text
 
 
 async def test_dashboard_only_shows_private_staff_entry(tg, session):

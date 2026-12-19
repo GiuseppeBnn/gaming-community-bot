@@ -15,9 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
 from database.models import ModerationCase as Case, ModerationReport as Report
+from filters.admin_filter import moderation_staff
 from handlers.callbacks import ReportCb
 from handlers.moderation_notifications import delete_copy, notify
-from keyboards.moderation_kb import OUTCOME_TEXTS, keyboard, report_button as button
+from keyboards.moderation_kb import OUTCOME_TEXTS, case_button, keyboard, report_button as button
 from services import group_registry, moderation_cases as mod, moderation_links, moderation_evidence, schedule_service
 
 router = Router()
@@ -159,6 +160,31 @@ async def report_input(message: Message, db_session: AsyncSession) -> None:
                 F.chat.type == "private")
 async def report_start(message: Message, command: CommandObject, db_session: AsyncSession) -> None:
     await show_entry(message, db_session, appeal=command.args == "ricorso")
+
+
+@router.message(Command("guidamod"), F.chat.type == "private")
+async def cmd_guide(message: Message, db_session: AsyncSession) -> None:
+    await db_session.commit()
+    if not settings.moderation_configured:
+        await message.answer("La moderazione privata non è attiva.")
+        return
+    if not message.from_user or not await moderation_staff(message.bot, message.from_user.id):
+        await message.answer("La guida è riservata ai moderatori abilitati. Per segnalare usa /segnala.")
+        return
+    lines = [
+        "🛡 <b>Come gestire una segnalazione</b>",
+        "1. Tocca <b>Apri coda</b> e poi <b>Prendi</b>. Parti dai casi 🔴.",
+        "2. Leggi l’originale o i dettagli riservati. Se sei coinvolto, tocca <b>Cedi il caso</b>.",
+        "3. Ti manca qualcosa? Tocca <b>Rispondi → Chiedi dettagli</b>.",
+        "4. Tocca <b>Chiudi</b> e scegli l’esito. Alduino lo invia in privato a chi ha segnalato.",
+    ]
+    if settings.case_actions:
+        lines.append("Prima di chiudere, se serve una sanzione, leggi l’originale e tocca "
+                     "<b>Ho verificato l’originale</b>. Scegli l’azione e conferma.")
+    else:
+        lines.append("Se serve una sanzione, applicala direttamente su Telegram.")
+    await message.answer("\n\n".join(lines), protect_content=True,
+                         reply_markup=keyboard([case_button("Apri coda", "queue")]))
 
 
 @router.message(Command("segnala"))
