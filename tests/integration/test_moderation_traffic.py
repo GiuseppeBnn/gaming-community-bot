@@ -352,11 +352,11 @@ async def test_private_reports_claim_actions_and_outcome(dispatcher, ai_calls, s
     assert "collega" in last(backup_staff, EditMessageText).text
     await click(staff, payload(staff, "Ho verificato l’originale"))
     await click(staff, payload(staff, "Warn"))
-    confirmation = payload(staff, "Conferma")
+    confirmation = payload(staff, "Conferma Warn")
     await click(staff, confirmation)
     await click(staff, confirmation)
     assert await session.scalar(select(func.count()).select_from(Warning)) == 1
-    assert await session.scalar(select(func.count()).select_from(AdminAction)) == 1
+    assert await session.scalar(select(func.count()).select_from(AdminAction).where(AdminAction.action_type == "warn")) == 1
     assert not any(isinstance(c, (BanChatMember, RestrictChatMember)) for c in calls)
     await click(staff, payload(staff, "Rispondi"))
     await click(staff, payload(staff, "Presa in carico"))

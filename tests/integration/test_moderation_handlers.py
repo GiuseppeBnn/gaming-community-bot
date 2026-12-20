@@ -9,7 +9,7 @@ import pytest
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.methods import (
-    AnswerCallbackQuery, CopyMessage, DeleteMessage, EditMessageText, GetChat,
+    AnswerCallbackQuery, BanChatMember, CopyMessage, DeleteMessage, EditMessageText, GetChat,
     GetChatMember, SendMessage,
 )
 from aiogram.types import CallbackQuery, Chat, ForceReply, Message, User
@@ -19,7 +19,7 @@ from config_data.config import settings
 from database.models import ModerationCase, ModerationReport
 from handlers import admin_moderation as staff, moderation_notifications as notices, reports
 from handlers.callbacks import ModCaseCb, ReportCb
-from services import group_registry, moderation_cases as mod, schedule_service
+from services import group_registry, moderation_cases as mod, moderation_evidence as evidence, schedule_service
 
 GROUP = -10012345
 FIRST, SECOND, REPORTER, OUTSIDER = 10, 11, 12, 13
@@ -56,7 +56,7 @@ class Telegram:
             if self.fail_copy:
                 raise RuntimeError("PRIVATE_SENTINEL")
             return SimpleNamespace(message_id=3000 + len(self.calls))
-        if isinstance(method, (DeleteMessage, AnswerCallbackQuery)):
+        if isinstance(method, (DeleteMessage, BanChatMember, AnswerCallbackQuery)):
             return True
         if isinstance(method, (SendMessage, EditMessageText)):
             if self.flood and isinstance(method, SendMessage):
@@ -241,6 +241,7 @@ async def test_reply_preview_and_declined_role(tg, session, monkeypatch):
 async def test_assisted_case_ui_and_forged_confirmation(tg, session, monkeypatch):
     monkeypatch.setattr(settings, "moderation_pilot", "assisted")
     monkeypatch.setattr(settings, "external_moderation", False)
+    monkeypatch.setitem(evidence.messages, (GROUP, 42), (50, tg.clock + evidence.WINDOW, False))
     row = await mod.submit(session, GROUP, REPORTER, "action", message_id=42, author_id=50)
     case = await mod.get_case(session, GROUP, row.case_id)
     await mod.claim(session, case, FIRST)
@@ -594,6 +595,7 @@ async def test_actual_draft_gateway_and_ledger_without_case_data(tg, session, en
 async def test_ban_preview_and_forged_finish(tg, session, monkeypatch):
     monkeypatch.setattr(settings, "moderation_pilot", "assisted")
     monkeypatch.setattr(settings, "external_moderation", False)
+    monkeypatch.setitem(evidence.messages, (GROUP, 42), (50, tg.clock + evidence.WINDOW, False))
     row = await mod.submit(session, GROUP, REPORTER, "ban", message_id=42, author_id=50)
     case = await mod.get_case(session, GROUP, row.case_id)
     await mod.claim(session, case, FIRST)
@@ -835,6 +837,7 @@ async def test_expired_case_hidden_before_cleanup(tg, session):
 async def test_missing_original_and_wrong_action_token(tg, session, monkeypatch):
     monkeypatch.setattr(settings, "moderation_pilot", "assisted")
     monkeypatch.setattr(settings, "external_moderation", False)
+    monkeypatch.setitem(evidence.messages, (GROUP, 42), (55, tg.clock + evidence.WINDOW, False))
     row = await mod.submit(session, GROUP, REPORTER, "message", message_id=42, author_id=55)
     case = await mod.get_case(session, GROUP, row.case_id)
     await mod.claim(session, case, FIRST)
@@ -846,3 +849,42 @@ async def test_missing_original_and_wrong_action_token(tg, session, monkeypatch)
     await click_staff(tg, session, "missing", case)
     assert case.original_unavailable
     assert "Apri originale" not in str(tg.last(FIRST, EditMessageText).reply_markup)
+
+
+async def test_ban_needs_second_moderator_once(tg, session, monkeypatch):
+    monkeypatch.setattr(settings, "moderation_pilot", "assisted")
+    monkeypatch.setattr(settings, "external_moderation", False)
+    monkeypatch.setitem(evidence.messages, (GROUP, 42), (50, tg.clock + evidence.WINDOW, False))
+    row = await mod.submit(session, GROUP, REPORTER, "dual", message_id=42, author_id=50)
+    case = await mod.get_case(session, GROUP, row.case_id)
+    await click_staff(tg, session, "claim", case)
+
+    async def request():
+        await click_staff(tg, session, "verified", case)
+        await click_staff(tg, session, "choose", case, arg="ban")
+        preview = staff._previews[FIRST, case.ref, case.version]
+        await click_staff(tg, session, "approve_ban", case, SECOND, preview.token)
+        await click_staff(tg, session, "execute", case, arg=preview.token)
+        assert "Avvisa un collega" in tg.last(FIRST, EditMessageText).text
+        await click_staff(tg, session, "queue", actor=SECOND, arg="team")
+        assert "Valuta ban" in str(tg.last(SECOND, EditMessageText).reply_markup)
+        await click_staff(tg, session, "view", case, SECOND)
+        screen = tg.last(SECOND, EditMessageText)
+        assert "utente 50" in screen.text and "rimuove anche i messaggi" in screen.text
+        assert "Apri originale" in str(screen.reply_markup)
+        return ModCaseCb.unpack(screen.reply_markup.inline_keyboard[1][0].callback_data)
+
+    first = await request()
+    await click_staff(tg, session, "cancel_action", case, arg=first.arg)
+    await click_staff(tg, session, first.action, case, SECOND, first.arg)
+    expired = await request()
+    tg.clock += timedelta(minutes=5)
+    await click_staff(tg, session, expired.action, case, SECOND, expired.arg)
+    valid = await request()
+    for actor, token in [(FIRST, valid.arg), (OUTSIDER, valid.arg), (SECOND, expired.arg)]:
+        await click_staff(tg, session, valid.action, case, actor, token)
+    assert not any(isinstance(c, BanChatMember) for c in tg.calls)
+    for _ in range(2):
+        await click_staff(tg, session, valid.action, case, SECOND, valid.arg, valid.version)
+    assert case.discipline == "ban"
+    assert [c.user_id for c in tg.calls if isinstance(c, BanChatMember)] == [50]

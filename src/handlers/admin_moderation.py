@@ -44,6 +44,7 @@ class Preview:
 _previews: OrderedDict[tuple[int, str, int], Preview] = OrderedDict()
 _draft_times: OrderedDict[int, datetime] = OrderedDict()
 _draft_running: set[str] = set()
+BAN_WARNING = "Telegram rimuove anche i messaggi del membro. Lo sblocco non li ripristina."
 
 
 def staff_role(actor: int | None) -> str:
@@ -76,6 +77,14 @@ def take(token: str, owner: tuple[int, str, int]) -> Preview | None:
     return None
 
 
+def ban_request(case: Case) -> Preview | None:
+    preview = _previews.get((case.assignee, case.ref, case.version))
+    if (preview and preview.intent == "approve_ban" and preview.expires > schedule_service.utcnow()
+            and "ban" in actions.available(case)):
+        return preview
+    return None
+
+
 async def render(callback: CallbackQuery, text: str, *rows: list[InlineKeyboardButton]) -> None:
     markup = keyboard(*rows)
     if (callback.message.text or "").startswith("⚙️ Dashboard Admin"):
@@ -97,7 +106,7 @@ async def queue(callback: CallbackQuery, session: AsyncSession, tab: str = "open
     for case in cases[:5]:
         label = "Ricorso" if case.kind == "appeal" else "Segnalazione"
         if tab == "team":
-            label = staff_role(case.assignee)
+            label = "Valuta ban" if ban_request(case) else staff_role(case.assignee)
         elif tab == "closed":
             label = OUTCOMES.get(case.outcome, label)
         verb = "Prendi " if tab == "open" else ""
@@ -183,9 +192,15 @@ async def owned_sheet(session: AsyncSession, case: Case, items: list[Report], of
             rows.append([action("Esito positivo verificato", "reconcile", "yes")])
             rows.append([action("Esito negativo verificato", "reconcile", "no")])
     else:
-        if actions.available(case):
+        if request := ban_request(case):
+            text += (f"\nBan in attesa. Avvisa un collega di aprire /guidamod → Apri coda → "
+                     f"Colleghi → #{case.id} entro 5 minuti. Nessun ban automatico.")
+            rows.append([action("Annulla richiesta di ban", "cancel_action", request.token)])
+        elif actions.available(case):
             rows.append([action("Ho verificato l’originale", "verified")])
             rows.append([action("Originale non disponibile", "missing")])
+        elif case.author_id and not (case.original_unavailable or case.removed):
+            text += "\nInterventi non disponibili. Serve un originale recente verificabile e un autore idoneo."
         if actions.can_rectify(case):
             rows.append([action("Rettifica warn", "rectify")])
         if case.discipline:
@@ -220,6 +235,10 @@ async def sheet(callback: CallbackQuery, session: AsyncSession, case: Case, offs
             rows.append([button("Riprova consegna esito", "retry_outcome", case.ref, case.version)])
     elif case.assignee != actor:
         text += f"\nGià in carico a un collega ({staff_role(case.assignee)})"
+        if request := ban_request(case):
+            text += f"\nBan permanente per l’utente {case.author_id}. {BAN_WARNING}\nControlla l’originale prima di approvare."
+            rows = detail_rows(case, [], 0)
+            rows.append([button("Ho verificato · confermo il ban", "approve_ban", case.ref, case.version, request.token)])
     else:
         summary, rows = await owned_sheet(session, case, items, offset)
         text += summary
@@ -409,9 +428,13 @@ async def intervention(callback: CallbackQuery, session: AsyncSession, case: Cas
         await mod.transition(session, case, actor, original_unavailable=True)
     elif action == "execute":
         preview = take(arg, owner)
-        if preview and preview.intent in (*actions.ACTIONS, "rectify"):
+        if preview and preview.intent == "ban" and "ban" in available:
+            remember(_previews, owner, Preview(mod.reference(), "approve_ban", now + timedelta(minutes=5)))
+        elif preview and preview.intent in ("delete", "warn", "mute", "rectify"):
             result = await actions.execute(callback.bot, session, case, actor, preview.intent, version)
             await callback.message.answer(result, protect_content=True)
+        else:
+            await callback.message.answer("Conferma scaduta. Riapri la pratica.", protect_content=True)
     elif action == "reconcile" and arg in ("yes", "no"):
         result = await actions.reconcile(callback.bot, session, case, actor, arg == "yes")
         await callback.message.answer(result, protect_content=True)
@@ -419,15 +442,16 @@ async def intervention(callback: CallbackQuery, session: AsyncSession, case: Cas
         if action == "rectify" and actions.can_rectify(case):
             arg, text = "rectify", "Rettifica solo il warn emesso da questa pratica."
         elif action == "choose" and arg in available and take("verified", owner):
-            text = f"{actions.ACTIONS[arg]} · utente {case.author_id} · gruppo {case.group_id}"
+            text = f"#{case.id} · {actions.ACTIONS[arg]} · utente {case.author_id} · messaggio {case.message_id}"
             if arg == "ban":
-                text += "\nIn un supergruppo Telegram rimuove anche i messaggi del membro."
+                text += f"\n{BAN_WARNING}\nServe l’approvazione di un secondo moderatore."
         else:
             return False
         token = mod.reference()
         remember(_previews, owner, Preview(token, arg, now + timedelta(seconds=60)))
         await session.commit()
-        await render(callback, text, [button("Conferma", "execute", ref, version, token)],
+        label = "Richiedi ban" if arg == "ban" else "Conferma " + actions.ACTIONS.get(arg, "rettifica")
+        await render(callback, text + "\nConferma entro 60 secondi.", [button(label, "execute", ref, version, token)],
                      [button("Annulla", "cancel_action", ref, version, token)])
         return True
     return False
@@ -539,6 +563,14 @@ async def case_callback(callback: CallbackQuery, callback_data: ModCaseCb,
         return
     if action == "claim":
         await mod.claim(db_session, case, actor)
+    elif action == "approve_ban" and case.assignee and case.assignee != actor:
+        request = ban_request(case)
+        if request and request.token == arg and take(arg, (case.assignee, ref, version)):
+            result = await actions.execute(callback.bot, db_session, case, case.assignee, "ban",
+                                           version, approver=actor)
+        else:
+            result = "Richiesta di ban scaduta o annullata."
+        await callback.message.answer(result, protect_content=True)
     elif action == "retry_outcome" and case.status == "closed" and case.assignee == actor:
         if await mod.change(db_session, case):
             await db_session.commit()

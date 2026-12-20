@@ -374,7 +374,8 @@ async def log_action(
 async def recent_actions(
     session: AsyncSession, target_tg_id: int | None = None, limit: int = 15
 ) -> list[AdminAction]:
-    stmt = select(AdminAction)
+    # The general admin panel shows outcomes only. Reservations contain staff-only details.
+    stmt = select(AdminAction).where(~AdminAction.action_type.startswith("attempt_", autoescape=True))
     if target_tg_id is not None:
         stmt = stmt.where(AdminAction.target_tg_id == target_tg_id)
     stmt = stmt.order_by(AdminAction.created_at.desc(), AdminAction.id.desc()).limit(limit)

@@ -276,12 +276,19 @@ ALDUINO_CAPTURE_GROUP_CONTEXT=false
   subito il caso; il sostituto viene avvisato dopo cinque minuti senza presa.
   La ricevuta distingue registrazione, consegna a Telegram, presa e chiusura.
   La consegna può fallire o, dopo un crash, duplicare un avviso.
-- In assisted, dopo **Ho verificato l’originale**, si può scegliere un warn
-  senza escalation, mute di un'ora, ban
-  o cancellazione con conferma esplicita. Nel supergruppo il ban rimuove
-  anche i messaggi dell'utente. Un esito incerto va verificato nativamente; non ripetere
-  l'azione a tentativi. Revoche mute e ban via Telegram; rettifica del singolo
-  warn dalla sua pratica. Una revoca non ripristina messaggi eliminati.
+- In assisted, lasciare ad Alduino solo i diritti di eliminare messaggi
+  e limitare utenti. Aprire l'originale e toccare **Ho verificato l’originale**.
+  Confermare entro 60 secondi il warn senza escalation, il mute di un'ora,
+  la cancellazione del singolo messaggio o la richiesta di ban.
+- **Ban** richiede due moderatori abilitati. Avvisare un collega di aprire
+  `/guidamod` → **Apri coda → Colleghi → Valuta ban**, controllare
+  l'originale e confermare entro 5 minuti. Nel supergruppo il ban rimuove
+  anche i messaggi del membro. Lo sblocco non li ripristina.
+- Tutto lo staff insieme può tentare 3 interventi al minuto e 10 all'ora,
+  incluso un solo ban all'ora. Anche errori Telegram e timeout consumano
+  la quota. Verificare gli esiti incerti e revocare mute o ban su Telegram.
+  Rettificare il singolo warn dalla pratica. I riavvii invalidano le conferme,
+  conservando limiti, pratiche e operazioni da verificare.
 - Solo in assisted effettivo, un indice RAM di ID autore/messaggio dura al
   massimo 60 minuti (4.096 voci); gli ingressi recenti sono temporanei
   (1.024 voci). Nessun testo nell'indice, nessuna query o chiamata IA per
