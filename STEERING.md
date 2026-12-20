@@ -1184,10 +1184,12 @@ La procedura manuale, l'attivazione e il rollback sono documentati in README.
   per i riferimenti delle aperte; copie Telegram best effort. Le due tabelle
   restano fuori dall'export logico e dall'import; replace con casi presenti
   viene rifiutato.
-- L'indice volatile separato dalla memoria ambientale conserva al massimo
-  4.096 coppie ID e scadenza per 60 minuti in assisted effettivo. Gli ingressi
-  osservati hanno finestra di 60 minuti e cap 1.024. I segnali usano soltanto
-  episodi confermati, senza sanzioni automatiche.
+- In assisted l'indice volatile conserva per un massimo di 60 minuti gli ID
+  di autore e messaggio, la scadenza e un indicatore di ingresso recente
+  per 4.096 messaggi al massimo. L'indicatore si riferisce all'ora prima
+  del messaggio e resta valido se l'ingresso scade prima della segnalazione.
+  La lista degli ingressi conserva fino a 1.024 voci per 60 minuti.
+  I segnali usano soltanto episodi confermati, senza sanzioni automatiche.
 - Le bozze opzionali `moderation_draft` usano il gateway OpenRouter esistente,
   lane openrouter_other, ZDR, deny e fallback provider disattivato. Prompt
   costanti da intenzioni chiuse, niente contenuto del caso o transcript.

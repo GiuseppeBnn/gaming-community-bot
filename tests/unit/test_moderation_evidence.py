@@ -54,7 +54,14 @@ def test_recent_joins_bound_and_duplicate(monkeypatch):
                       from_user=event.new_chat_member.user, text="synthetic")
     evidence.observe(message)
     assert evidence.author(event.chat.id, 7) == (20, True, now)
-    now += timedelta(hours=1)
+    now += timedelta(minutes=59)
+    episode = now
+    evidence.observe(message.model_copy(update={"message_id": 8, "date": now.replace(tzinfo=timezone.utc)}))
+    now += timedelta(minutes=1)
+    evidence.prune()
+    assert not evidence.joins
+    assert evidence.author(event.chat.id, 8) == (20, True, episode)
+    now += timedelta(minutes=59)
     evidence.prune()
     assert not evidence.messages and not evidence.joins
     evidence.joined(event)
