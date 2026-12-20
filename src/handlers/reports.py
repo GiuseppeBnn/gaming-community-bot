@@ -179,8 +179,12 @@ async def cmd_guide(message: Message, db_session: AsyncSession) -> None:
         "4. Tocca <b>Chiudi</b> e scegli l’esito. Alduino lo invia in privato a chi ha segnalato.",
     ]
     if settings.case_actions:
-        lines.append("Prima di chiudere, se serve una sanzione, leggi l’originale e tocca "
-                     "<b>Ho verificato l’originale</b>. Scegli l’azione e conferma.")
+        lines.append("Per intervenire, apri l’originale entro un’ora dal messaggio. Tocca "
+                     "<b>Ho verificato l’originale</b>, scegli l’azione e conferma entro 60 secondi.")
+        lines.append("<b>Ban</b> · Cancella anche i messaggi dell’utente. Avvisa un secondo moderatore. "
+                     "Ha 5 minuti per aprire <b>Apri coda → Colleghi → Valuta ban</b>, "
+                     "controllare l’originale e confermare.")
+        lines.append("Limiti per tutto lo staff · 3 tentativi al minuto, 10 all’ora, di cui un solo ban.")
     else:
         lines.append("Se serve una sanzione, applicala direttamente su Telegram.")
     await message.answer("\n\n".join(lines), protect_content=True,

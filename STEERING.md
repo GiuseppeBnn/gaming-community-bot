@@ -1227,6 +1227,21 @@ La procedura manuale, l'attivazione e il rollback sono documentati in README.
   del messaggio e resta valido se l'ingresso scade prima della segnalazione.
   La lista degli ingressi conserva fino a 1.024 voci per 60 minuti.
   I segnali usano soltanto episodi confermati, senza sanzioni automatiche.
+- In assisted il bot richiede solo i diritti Telegram di eliminare messaggi
+  e limitare utenti. Per fermare gli interventi mantenendo la coda, usare
+  `EXTERNAL_MODERATION=true` e ricreare il servizio bot. In emergenza
+  revocare subito quei due diritti su Telegram.
+- Ogni intervento richiede un riscontro autore/messaggio nell'indice vivo.
+  Conferma monouso entro 60 secondi. Il ban richiede anche un secondo
+  moderatore indipendente con diritto di limitare utenti, entro 5 minuti
+  da Apri coda → Colleghi → Valuta ban. Al riavvio scadono le proposte
+  e l'indice, restano le pratiche e le operazioni incerte da verificare.
+- I tentativi di warn, eliminazione, mute e ban condividono il limite
+  di 3 al minuto e 10 all'ora per gruppo, incluso al massimo 1 ban all'ora.
+  La prenotazione `attempt_*` in `admin_actions` registra anche il secondo
+  moderatore per il ban e precede la chiamata Telegram. Il lock transazionale
+  PostgreSQL per gruppo serializza il controllo anche su pratiche diverse.
+  Errori e timeout di Telegram consumano la quota. La rettifica warn è esclusa.
 - Le bozze opzionali `moderation_draft` usano il gateway OpenRouter esistente,
   lane openrouter_other, ZDR, deny e fallback provider disattivato. Prompt
   costanti da intenzioni chiuse, niente contenuto del caso o transcript.

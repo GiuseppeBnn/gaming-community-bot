@@ -6,16 +6,18 @@ from datetime import timedelta
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from sqlalchemy import update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config_data.config import settings
-from database.models import ModerationCase as Case, Warning
+from database.models import AdminAction, ModerationCase as Case, Warning
 from filters.admin_filter import moderation_staff
 from middlewares import ban_guard
 from services import admin_service, group_registry, moderation_cases as mod, moderation_service, schedule_service
+from services import moderation_evidence
 
 ACTIONS = {"delete": "Elimina", "warn": "Warn", "mute": "Mute 1 ora", "ban": "Ban"}
+PER_MINUTE, PER_HOUR, BANS_PER_HOUR = 3, 10, 1
 
 
 def available(case: Case) -> list[str]:
@@ -23,7 +25,8 @@ def available(case: Case) -> list[str]:
             or case.group_id != group_registry.get_group_id()
             or case.kind != "episode" or case.original_unavailable or not case.author_id or not case.message_id
             or case.status != "claimed" or case.pending_action or case.removed
-            or case.author_id in settings.admin_ids or case.author_id in settings.moderator_ids):
+            or case.author_id in settings.admin_ids or case.author_id in settings.moderator_ids
+            or moderation_evidence.author(case.group_id, case.message_id)[0] != case.author_id):
         return []
     return ["delete"] + (["warn", "mute", "ban"] if not case.discipline else [])
 
@@ -41,7 +44,7 @@ def has_right(member, right: str) -> bool:
 
 async def permitted(bot: Bot, actor: int, group: int, target: int, action: str) -> bool:
     right = "can_delete_messages" if action == "delete" else "can_restrict_members"
-    if (not settings.case_actions or group != group_registry.get_group_id()
+    if (action not in (*ACTIONS, "rectify") or not settings.case_actions or group != group_registry.get_group_id()
             or target in (actor, bot.id) or not await moderation_staff(bot, actor, right)):
         return False
     if action != "rectify" and (target in settings.admin_ids or target in settings.moderator_ids):
@@ -70,22 +73,49 @@ async def record_success(session: AsyncSession, case: Case, actor: int, action: 
     return True
 
 
+async def reserve_attempt(session: AsyncSession, case: Case, actor: int, action: str,
+                          approver: int | None) -> str:
+    """Called after the case UPDATE. Serialize reservations, never Telegram calls."""
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SELECT pg_advisory_xact_lock(:group_id)"), {"group_id": case.group_id})
+    now = schedule_service.utcnow()
+    recent = (await session.execute(select(AdminAction.action_type, AdminAction.created_at).where(
+        AdminAction.group_id == case.group_id,
+        AdminAction.action_type.in_([f"attempt_{key}" for key in ACTIONS]),
+        AdminAction.created_at >= now - timedelta(hours=1),
+    ))).all()
+    if action == "ban" and sum(kind == "attempt_ban" for kind, _ in recent) >= BANS_PER_HOUR:
+        return "Limite del gruppo raggiunto. Un solo tentativo di ban all’ora."
+    if len(recent) >= PER_HOUR:
+        return f"Limite del gruppo raggiunto. Massimo {PER_HOUR} interventi all’ora."
+    if sum(date >= now - timedelta(minutes=1) for _, date in recent) >= PER_MINUTE:
+        return f"Limite del gruppo raggiunto. Massimo {PER_MINUTE} interventi al minuto."
+    session.add(AdminAction(admin_tg_id=actor, group_id=case.group_id,
+                            action_type=f"attempt_{action}", created_at=now,
+                            detail=f"case={case.id}" + (f" approver={approver}" if action == "ban" else "")))
+    return ""
+
+
 async def execute(bot: Bot, session: AsyncSession, case: Case, actor: int, action: str,
-                  version: int) -> str:
+                  version: int, *, approver: int | None = None) -> str:
     def eligible() -> bool:
         return (version == case.version and case.assignee == actor and
                 (can_rectify(case) if action == "rectify" else action in available(case)))
 
-    if not eligible() or await mod.conflicts(session, case, actor):
+    if (not eligible() or await mod.conflicts(session, case, actor)
+            or (action == "ban" and approver is not None
+                and (approver == actor or await mod.conflicts(session, case, approver)))):
         await session.commit()
         return "Azione scaduta o non disponibile."
     group, target, original = case.group_id, case.author_id, case.message_id
     await session.commit()
     assert target is not None and original is not None
+    if action == "ban" and (not approver or not await moderation_staff(bot, approver, "can_restrict_members")):
+        return "Il secondo moderatore non ha i permessi per il ban."
     if not await permitted(bot, actor, group, target, action):
         return "Permessi o stato del destinatario non compatibili."
     await session.refresh(case)
-    if not eligible():
+    if not eligible() or (group, target, original) != (case.group_id, case.author_id, case.message_id):
         await session.commit()
         return "Azione scaduta."
     if action == "rectify":
@@ -96,6 +126,11 @@ async def execute(bot: Bot, session: AsyncSession, case: Case, actor: int, actio
                                 pending_at=schedule_service.utcnow()):
         await session.commit()
         return "Azione già in gestione."
+    denied = await reserve_attempt(session, case, actor, action, approver)
+    if denied:
+        await session.rollback()
+        await session.refresh(case)
+        return denied
     if action == "warn":
         warning = await admin_service.create_warning(session, target, group, actor, "Richiamo dello staff")
         case.warning_id = warning.id
@@ -119,8 +154,10 @@ async def execute(bot: Bot, session: AsyncSession, case: Case, actor: int, actio
             ok = await bot.delete_message(group, original, request_timeout=10)
         elif action == "mute":
             ok, _ = await moderation_service.mute(bot, group, target, 3600, strict=True)
-        else:
+        elif action == "ban":
             ok, _ = await moderation_service.ban(bot, group, target, strict=True)
+        else:
+            return "Azione non disponibile."
     except TelegramBadRequest as exc:
         ok = False
         missing = action == "delete" and "message to delete not found" in str(exc).lower()
