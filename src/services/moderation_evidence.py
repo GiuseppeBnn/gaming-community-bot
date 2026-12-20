@@ -1,4 +1,4 @@
-"""Volatile ID-only index, independent of the ambient conversation memory."""
+"""Volatile message metadata, independent of the ambient conversation memory."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from config_data.config import settings
 from services import group_registry, schedule_service
 
 WINDOW = timedelta(hours=1)
-messages: OrderedDict[tuple[int, int], tuple[int, datetime]] = OrderedDict()
+messages: OrderedDict[tuple[int, int], tuple[int, datetime, bool]] = OrderedDict()
 joins: OrderedDict[tuple[int, int], datetime] = OrderedDict()
 
 
@@ -29,6 +29,11 @@ def prune() -> None:
             joins.pop(key, None)
 
 
+def _recent_join(group: int, user: int, date: datetime) -> bool:
+    joined_at = joins.get((group, user))
+    return joined_at is not None and joined_at <= date < joined_at + WINDOW
+
+
 def observe(message: Message) -> None:
     if not active() or message.chat.id != group_registry.get_group_id():
         return
@@ -42,7 +47,8 @@ def observe(message: Message) -> None:
     now = schedule_service.utcnow()
     if key in messages or date + WINDOW <= now or date > now + timedelta(minutes=1):
         return
-    messages[key] = (user.id, date + WINDOW)
+    # The join can expire or be replaced by a re-entry before the report arrives.
+    messages[key] = (user.id, date + WINDOW, _recent_join(message.chat.id, user.id, date))
     while len(messages) > 4096:
         messages.popitem(last=False)
 
@@ -52,9 +58,10 @@ def author(group: int, message: int | None) -> tuple[int | None, bool, datetime 
         return None, False, None
     value = messages.get((group, message))
     if value is not None and value[1] > schedule_service.utcnow():
-        date = value[1] - WINDOW
-        joined_at = joins.get((group, value[0]))
-        return value[0], bool(joined_at and joined_at <= date < joined_at + WINDOW), date
+        user, expiry, recent = value
+        date = expiry - WINDOW
+        # A membership update can also arrive after its first message.
+        return user, recent or _recent_join(group, user, date), date
     messages.pop((group, message), None)
     return None, False, None
 
