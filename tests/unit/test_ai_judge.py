@@ -15,7 +15,7 @@ from services import ai_budget, ai_service
 @pytest.fixture
 def judge(monkeypatch):
     monkeypatch.setattr(ai_service.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(ai_service.settings, "openrouter_judge_model", "openai/gpt-oss-120b")
+    monkeypatch.setattr(ai_service.settings, "openrouter_judge_model", "deepseek/deepseek-v4.1-flash-1214")
     reserve = AsyncMock(return_value=ai_budget.Reservation("r", "2026-11", 1000))
     settle = AsyncMock()
     monkeypatch.setattr(ai_budget, "reserve", reserve)
@@ -25,7 +25,7 @@ def judge(monkeypatch):
 
 def response(value):
     return {
-        "model": "openai/gpt-oss-120b",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
         "choices": [{"message": {"content": json.dumps({"verdetto": value})}, "finish_reason": "stop"}],
         "usage": {"cost": .00001, "prompt_tokens": 100, "completion_tokens": 50},
     }
@@ -39,14 +39,14 @@ async def test_enum_verdict_and_metered_strict_contract(judge, value):
         assert await ai_service.judge_equivalence("regole", "titolo utente") == value
     request = next(iter(mocked.requests.values()))[0]
     sent = request.kwargs["json"]
-    assert sent["model"] == "openai/gpt-oss-120b"
+    assert sent["model"] == "deepseek/deepseek-v4.1-flash-1214"
     assert sent["temperature"] == 0
     assert sent["response_format"] == {"type": "json_schema", "json_schema": ai_service.JUDGE_SCHEMA}
     assert sent["messages"] == [
         {"role": "system", "content": "regole"},
         {"role": "user", "content": "titolo utente"},
     ]
-    assert sent["reasoning"] == {"effort": "low", "exclude": True}
+    assert sent["reasoning"] == {"effort": "max", "exclude": True}
     assert sent["max_tokens"] == 32 + ai_service.settings.openrouter_reasoning_token_allowance
     assert sent["provider"]["zdr"] is True
     assert sent["provider"]["require_parameters"] is True
@@ -68,7 +68,7 @@ async def test_unknown_or_non_string_is_never_a_verdict(judge, value):
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
-async def test_http_failure_never_retries_or_falls_back_to_free(judge, status):
+async def test_http_failure_never_retries(judge, status):
     _, settle = judge
     with aioresponses() as mocked:
         mocked.post(ai_service.settings.openrouter_url, status=status)
@@ -99,9 +99,8 @@ async def test_budget_blocks_before_network(judge, monkeypatch, kind):
         assert not mocked.requests
 
 
-async def test_missing_key_never_uses_legacy_credentials(judge, monkeypatch):
+async def test_missing_key_blocks_before_network(judge, monkeypatch):
     monkeypatch.setattr(ai_service.settings, "openrouter_api_key", "")
-    monkeypatch.setattr(ai_service.settings, "groq_api_key", "legacy-key")
     with aioresponses() as mocked:
         with pytest.raises(ai_service.AIServiceError):
             await ai_service.judge_equivalence("s", "u")

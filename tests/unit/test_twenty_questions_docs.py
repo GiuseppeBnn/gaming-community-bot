@@ -39,9 +39,9 @@ def test_public_docs_and_env_describe_the_v2_contract():
 
     for line in (
         "TWENTYQ_V2_ENABLED=false",
-        "OPENROUTER_JUDGE_MODEL=openai/gpt-oss-120b",
-        "TWENTYQ_OPENROUTER_MODEL=z-ai/glm-5.3-flash",
-        "TWENTYQ_OPENROUTER_TIMEOUT_SECONDS=12",
+        "OPENROUTER_JUDGE_MODEL=deepseek/deepseek-v4.1-flash-1214",
+        "TWENTYQ_OPENROUTER_MODEL=deepseek/deepseek-v4.1-flash-1214",
+        "TWENTYQ_OPENROUTER_TIMEOUT_SECONDS=20",
         "TWENTYQ_PROVIDER_DEADLINE_SECONDS=25",
         "TWENTYQ_CONTEXT_TURNS=24",
         "TWENTYQ_CONTEXT_CHARS=12000",

@@ -7,6 +7,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+DEFAULT_TEXT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -41,39 +43,23 @@ class Settings(BaseSettings):
     fsm_storage: str = "memory"
     redis_url: str = "redis://localhost:6379/0"
 
-    # Legacy adapters: offline evaluation only, never runtime routing.
-    groq_api_key: str = ""
-    groq_model: str = "qwen/qwen3.8-27b"
-    # Disable Qwen's optional reasoning explicitly for fast, short replies.
-    # The parser also strips <think> blocks if an endpoint emits them anyway.
-    # Model-specific — `openai/gpt-oss-*` rejects "none" — so it travels with
-    # `groq_model` and is overridable from .env. Empty string → field omitted,
-    # which is the way out for a model that does not take it.
-    groq_reasoning_effort: str = "none"
-    # Provider-neutral paid lane for conversational and one-shot AI. OpenRouter
-    # model lists are ordered fallbacks; every route also carries a provider-side
-    # maximum price, so a temporary promotional price cannot silently become an
-    # expensive production bill.
+    # OpenRouter model lists are ordered fallbacks within the same price limits.
     openrouter_api_key: str = ""
-    openrouter_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    openrouter_url: Literal[
+        "https://openrouter.ai/api/v1/chat/completions",
+        "https://eu.openrouter.ai/api/v1/chat/completions",
+    ] = "https://openrouter.ai/api/v1/chat/completions"
     openrouter_app_name: str = "Alduino"
-    openrouter_chat_models: str = (
-        "z-ai/glm-5.3-flash"
-    )
-    openrouter_fun_models: str = (
-        "z-ai/glm-5.3-flash"
-    )
-    openrouter_light_models: str = "inclusionai/ling-3.0-flash"
+    openrouter_chat_models: str = DEFAULT_TEXT_MODEL
+    openrouter_fun_models: str = DEFAULT_TEXT_MODEL
+    openrouter_light_models: str = DEFAULT_TEXT_MODEL
     openrouter_timeout_seconds: int = Field(default=20, ge=1)
     openrouter_max_prompt_price: Decimal = Field(default=Decimal("0.25"), gt=0)
     openrouter_max_completion_price: Decimal = Field(default=Decimal("0.60"), gt=0)
-    # GLM 5.3 always thinks: its LOW effort needs room beyond the short answer.
-    # The total (answer + allowance) is reserved before the network call.
-    openrouter_reasoning_token_allowance: int = Field(default=1024, ge=256, le=4096)
-    # Chat can spend more thinking without increasing game/judge/fun ceilings.
-    # GLM accepts low/high/max, not medium; keep the two useful bounded choices.
-    openrouter_chat_reasoning_effort: Literal["low", "high"] = "high"
-    openrouter_chat_reasoning_token_allowance: int = Field(default=2048, ge=256, le=8192)
+    # Reserve the full token ceiling (visible answer plus reasoning) before I/O.
+    openrouter_reasoning_token_allowance: int = Field(default=2048, ge=256, le=4096)
+    openrouter_chat_reasoning_effort: Literal["low", "high", "max"] = "max"
+    openrouter_chat_reasoning_token_allowance: int = Field(default=3072, ge=256, le=8192)
     # Calendar-month application cap, in addition to the limit on the OpenRouter
     # key itself. Its two paid lanes may partition less than the global cap, but
     # never more. Setting all three to zero is an explicit emergency shutdown.
@@ -94,21 +80,13 @@ class Settings(BaseSettings):
     )
     telephone_image_timeout_seconds: int = Field(default=120, ge=10, le=120)
     ai_entertainment_deadline_seconds: int = Field(default=30, ge=1)
-    # Preserve the strict judge model; only its transport changes to OpenRouter.
-    openrouter_judge_model: str = "openai/gpt-oss-120b"
+    openrouter_judge_model: str = DEFAULT_TEXT_MODEL
     # ge=1: a 0 s timeout makes every judge call fail instantly, which the game
     # would report to players as "non verificata" forever.
-    guess_judge_timeout_seconds: int = Field(default=12, ge=1)
-    # Structured providers for persistent AI games. Their model and timeout
-    # settings are deliberately independent from entertainment, judge and
-    # conversational traffic: changing one workload must not move another.
-    gemini_api_key: str = ""
-    twentyq_gemini_model: str = "gemini-3.8-flash"
-    twentyq_groq_model: str = "openai/gpt-oss-20b"
-    twentyq_openrouter_model: str = "z-ai/glm-5.3-flash"
-    twentyq_gemini_timeout_seconds: int = Field(default=8, ge=1)
-    twentyq_groq_timeout_seconds: int = Field(default=8, ge=1)
-    twentyq_openrouter_timeout_seconds: int = Field(default=12, ge=1)
+    guess_judge_timeout_seconds: int = Field(default=20, ge=1)
+    # Keep the secret game's limits independent of chat and the title judge.
+    twentyq_openrouter_model: str = DEFAULT_TEXT_MODEL
+    twentyq_openrouter_timeout_seconds: int = Field(default=20, ge=1)
     twentyq_provider_deadline_seconds: int = Field(default=25, ge=1)
     # Bounded, local history sent with one secret-game question. These limits cap
     # both the number of projected turns and the serialized UTF-8 context size.
@@ -309,16 +287,6 @@ class Settings(BaseSettings):
     telegram_api_hash: str = ""
     telegram_session: str = ""
 
-    @field_validator("groq_model", mode="before")
-    @classmethod
-    def migrate_retired_groq_model(cls, value: object) -> object:
-        # Existing deployments keep their .env across image updates. This exact
-        # retired default is no longer callable on free/developer Groq accounts.
-        if not isinstance(value, str):
-            return value
-        value = value.strip()
-        return "qwen/qwen3.8-27b" if value == "qwen/qwen3.6-27b" else value
-
     @field_validator("admin_ids", mode="before")
     @classmethod
     def parse_admin_ids(cls, v: object) -> list[int]:
@@ -342,6 +310,9 @@ class Settings(BaseSettings):
             "alduino_free_timeout_seconds", "alduino_gemini_model",
             "alduino_thinking_level", "alduino_timeout_seconds",
             "groq_judge_model", "twentyq_provider_order",
+            "groq_api_key", "groq_model", "groq_reasoning_effort", "gemini_api_key",
+            "twentyq_gemini_model", "twentyq_groq_model",
+            "twentyq_gemini_timeout_seconds", "twentyq_groq_timeout_seconds",
         }
         migrated = dict(data)
         for key in list(migrated):
@@ -365,6 +336,22 @@ class Settings(BaseSettings):
                 if len(set(providers)) != len(providers):
                     raise ValueError("twentyq provider order contains duplicates")
         return migrated
+
+    @field_validator(
+        "openrouter_chat_models", "openrouter_fun_models", "openrouter_light_models",
+        "openrouter_judge_model", "twentyq_openrouter_model", "moderation_ai_model",
+    )
+    @classmethod
+    def migrate_retired_models(cls, value: str) -> str:
+        """Migrate explicit pins from previous releases, keeping disabled routes empty."""
+        models = value.split(",")
+        for index, model in enumerate(models):
+            name = model.strip().lower()
+            if name.startswith("openai/gpt-oss-") or name in {
+                "z-ai/glm-5.3", "z-ai/glm-5.3-flash", "inclusionai/ling-3.0-flash",
+            }:
+                models[index] = DEFAULT_TEXT_MODEL
+        return ",".join(models)
 
     @field_validator("twentyq_openrouter_model", "openrouter_judge_model")
     @classmethod

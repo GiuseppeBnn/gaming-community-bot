@@ -236,7 +236,7 @@ class TestStructuredStrategy:
         call = provider.calls[0]
         assert call.schema["additionalProperties"] is False
         assert set(call.schema["properties"]) == {"verdetto"}
-        assert call.thinking_level == "minimal"
+        assert call.thinking_level == "max"
         assert "Aperture" in call.user_prompt
         assert "non attendibile" in call.system_prompt
 

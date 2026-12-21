@@ -45,7 +45,7 @@ _DOMAIN_VALIDATION_KINDS = frozenset({
     StructuredAIErrorKind.invalid_schema,
     StructuredAIErrorKind.invalid_enum,
 })
-_LOGGABLE_PROVIDERS = frozenset({"gemini", "groq", "openrouter"})
+_LOGGABLE_PROVIDERS = frozenset({"openrouter"})
 _LOGGABLE_OUTCOMES = frozenset({
     "success", "failure", "invalid_schema", "invalid_enum", "timeout",
 })

@@ -265,21 +265,16 @@ class TestTwentyQuestionsProviderSettings:
 
         configured = Settings(bot_token="x", _env_file=None)  # type: ignore[call-arg]
 
-        assert configured.twentyq_gemini_model == "gemini-3.8-flash"
-        assert configured.twentyq_groq_model == "openai/gpt-oss-20b"
-        assert configured.twentyq_openrouter_model == "z-ai/glm-5.3-flash"
-        assert configured.twentyq_gemini_timeout_seconds == 8
-        assert configured.twentyq_groq_timeout_seconds == 8
-        assert configured.twentyq_openrouter_timeout_seconds == 12
-        assert "gemini_model" not in Settings.model_fields
-        assert "gemini_thinking_level" not in Settings.model_fields
-        assert "gemini_timeout_seconds" not in Settings.model_fields
+        assert configured.openrouter_judge_model == "deepseek/deepseek-v4.1-flash-1214"
+        assert configured.twentyq_openrouter_model == "deepseek/deepseek-v4.1-flash-1214"
+        assert configured.twentyq_openrouter_timeout_seconds == 20
+        assert not any("gemini" in key or "groq" in key for key in Settings.model_fields)
 
     @pytest.mark.parametrize(
         "field",
         [
-            "twentyq_gemini_timeout_seconds",
-            "twentyq_groq_timeout_seconds",
+            "guess_judge_timeout_seconds",
+            "openrouter_timeout_seconds",
             "twentyq_openrouter_timeout_seconds",
         ],
     )
@@ -292,7 +287,7 @@ class TestTwentyQuestionsProviderSettings:
             Settings(bot_token="x", _env_file=None, **{field: 0})  # type: ignore[call-arg]
         assert error.value.errors()[0]["type"] == "greater_than_equal"
 
-    def test_router_defaults_have_free_first_order_and_one_total_deadline(self):
+    def test_router_defaults_have_one_total_deadline(self):
         from config_data.config import Settings
 
         configured = Settings(bot_token="x", _env_file=None)  # type: ignore[call-arg]
@@ -387,34 +382,6 @@ class TestTwentyQuestionsContextSettings:
         ):
             with pytest.raises(ValidationError):
                 Settings(bot_token="x", _env_file=None, **{field: value})  # type: ignore[call-arg]
-
-
-def test_retired_groq_default_is_migrated_even_with_existing_env_selection():
-    from config_data.config import Settings
-
-    configured = Settings(  # type: ignore[call-arg]
-        bot_token="x", groq_model="qwen/qwen3.6-27b", _env_file=None,
-    )
-    assert configured.groq_model == "qwen/qwen3.8-27b"
-    assert configured.groq_reasoning_effort == "none"
-
-
-def test_custom_groq_selection_is_preserved():
-    from config_data.config import Settings
-
-    configured = Settings(  # type: ignore[call-arg]
-        bot_token="x", groq_model=" custom/model ", groq_reasoning_effort="", _env_file=None,
-    )
-    assert configured.groq_model == "custom/model"
-    assert configured.groq_reasoning_effort == ""
-
-
-def test_invalid_groq_model_still_raises_a_validation_error():
-    from pydantic import ValidationError
-    from config_data.config import Settings
-
-    with pytest.raises(ValidationError):
-        Settings(bot_token="x", groq_model=None, _env_file=None)  # type: ignore[call-arg, arg-type]
 
 
 def test_external_moderation_is_opt_in(monkeypatch):

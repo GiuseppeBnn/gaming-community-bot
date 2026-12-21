@@ -4,7 +4,7 @@ AI entertainment handlers — comedy commands plus conversational Alduino.
 All commands are group-only. Most work in REPLY to another user's message
 (the replied-to text is the input); /insulta targets a tagged user, and
 /alduino takes the text written after the command (or a replied-to message).
-The comedy input is fed to Groq with a command-specific system prompt. Alduino
+The comedy input is fed to OpenRouter with a command-specific system prompt. Alduino
 instead uses its own provider boundary and bounded, reply-aware memory.
 
 Commands: /maestro /complotto /difendi /accusa /drama /dialetto /insulta /alduino
@@ -412,7 +412,7 @@ async def _generate_alduino_reply(
 ) -> None:
     """Resolve context, call the provider, send, then persist the completed turn.
 
-    The read transaction is closed before Gemini/Groq and the write starts only
+    The read transaction is closed before OpenRouter and the write starts only
     after Telegram returned the bot message id. A slow provider therefore never
     occupies a database connection or holds locks for the duration of thinking.
     """

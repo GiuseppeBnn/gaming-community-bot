@@ -275,7 +275,7 @@ async def fsm_answer(message: Message, db_session: AsyncSession, state: FSMConte
     # Last guard before the model, and the one production needed: when the judge
     # keeps failing, stop feeding it. Un-judged answers cost no attempts, so the
     # player's budget is intact and waiting — but without a bound this would be an
-    # unlimited free channel to Groq for anyone willing to type.
+    # unlimited access to OpenRouter for anyone willing to type.
     if await guess_service.unverified_left(db_session, round_, user_id) <= 0:
         await _reply(
             message,

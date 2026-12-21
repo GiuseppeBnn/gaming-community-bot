@@ -126,8 +126,8 @@ def test_attempt_contract_is_immutable_and_prompt_free():
     record = module.ProviderAttemptRecord(
         session_id=7,
         operation="twentyq_question",
-        provider="gemini",
-        model="gemini/test",
+        provider="primary_stub",
+        model="primary_stub/test",
         prompt_version="v2",
         schema_version="v2",
         outcome="success",
@@ -150,8 +150,8 @@ async def test_invalid_enum_falls_through_once_and_free_success_skips_paid(
     structured_request,
 ):
     module = _module()
-    gemini = FakeProvider("gemini", {"verdetto": "sì"})
-    groq = FakeProvider("groq", {"verdetto": "si"})
+    primary_stub = FakeProvider("primary_stub", {"verdetto": "sì"})
+    secondary_stub = FakeProvider("secondary_stub", {"verdetto": "si"})
     openrouter = FakeProvider("openrouter", {"verdetto": "no"})
     recorded = []
 
@@ -159,13 +159,13 @@ async def test_invalid_enum_falls_through_once_and_free_success_skips_paid(
         recorded.append(attempt)
 
     router = module.StructuredAIRouter(
-        providers=(gemini, groq, openrouter), deadline_seconds=25, recorder=record,
+        providers=(primary_stub, secondary_stub, openrouter), deadline_seconds=25, recorder=record,
     )
     got = await router.generate(structured_request, session_id=7, validate=parse_verdict)
 
     assert got.value is Verdict.si
-    assert got.provider == "groq"
-    assert (gemini.calls, groq.calls, openrouter.calls) == (1, 1, 0)
+    assert got.provider == "secondary_stub"
+    assert (primary_stub.calls, secondary_stub.calls, openrouter.calls) == (1, 1, 0)
     assert [attempt.outcome for attempt in got.attempts] == ["invalid_enum", "success"]
     assert recorded == list(got.attempts)
     assert all(not hasattr(attempt, "prompt") for attempt in recorded)
@@ -175,17 +175,17 @@ async def test_configured_order_skips_unconfigured_and_attempts_each_provider_on
     structured_request,
 ):
     module = _module()
-    skipped = FakeProvider("gemini", configured=False)
-    groq = FakeProvider(
-        "groq",
+    skipped = FakeProvider("primary_stub", configured=False)
+    secondary_stub = FakeProvider(
+        "secondary_stub",
         structured_ai.StructuredAIError(
             "safe failure", kind=structured_ai.StructuredAIErrorKind.refusal,
-            provider="groq",
+            provider="secondary_stub",
         ),
     )
     paid = FakeProvider("openrouter", {"verdetto": "no"})
     router = module.StructuredAIRouter(
-        providers=(skipped, groq, paid), deadline_seconds=25,
+        providers=(skipped, secondary_stub, paid), deadline_seconds=25,
     )
 
     got = await router.generate(
@@ -193,7 +193,7 @@ async def test_configured_order_skips_unconfigured_and_attempts_each_provider_on
     )
 
     assert got.value is Verdict.no
-    assert (skipped.calls, groq.calls, paid.calls) == (0, 1, 1)
+    assert (skipped.calls, secondary_stub.calls, paid.calls) == (0, 1, 1)
     assert [attempt.outcome for attempt in got.attempts] == ["failure", "success"]
     assert got.attempts[0].error_kind == "refusal"
 
@@ -202,7 +202,7 @@ async def test_unknown_is_a_success_and_never_triggers_paid_fallback(structured_
     from services.ai_game_types import QuestionVerdict
     from services.twenty_questions_ai import parse_question_verdict
 
-    free = FakeProvider("gemini", {"verdetto": "non_lo_so"})
+    free = FakeProvider("primary_stub", {"verdetto": "non_lo_so"})
     paid = FakeProvider("openrouter", {"verdetto": "si"})
     got = await _module().StructuredAIRouter(
         providers=(free, paid), deadline_seconds=25,
@@ -214,8 +214,8 @@ async def test_unknown_is_a_success_and_never_triggers_paid_fallback(structured_
 
 async def test_type_error_from_domain_validation_falls_through(structured_request):
     module = _module()
-    first = FakeProvider("gemini", {"unexpected": True})
-    second = FakeProvider("groq", {"verdetto": "si"})
+    first = FakeProvider("primary_stub", {"unexpected": True})
+    second = FakeProvider("secondary_stub", {"verdetto": "si"})
     validations = 0
 
     def validate(value):
@@ -239,8 +239,8 @@ async def test_unexpected_adapter_value_error_propagates_without_audit_or_fallba
 ):
     module = _module()
     sentinel = ValueError("adapter implementation bug")
-    broken = FakeProvider("gemini", sentinel)
-    fallback = FakeProvider("groq", {"verdetto": "si"})
+    broken = FakeProvider("primary_stub", sentinel)
+    fallback = FakeProvider("secondary_stub", {"verdetto": "si"})
     recorded = []
 
     async def record(attempt):
@@ -270,7 +270,7 @@ async def test_expected_provider_errors_fall_through_to_prompt_free_aggregate(st
                 provider=cast(structured_ai.ProviderName, name),
             ),
         )
-        for name in ("gemini", "groq", "openrouter")
+        for name in ("primary_stub", "secondary_stub", "openrouter")
     )
     router = module.StructuredAIRouter(providers=providers, deadline_seconds=25)
 
@@ -285,8 +285,8 @@ async def test_expected_provider_errors_fall_through_to_prompt_free_aggregate(st
 
 async def test_cancelled_error_propagates_without_audit_or_fallback(structured_request):
     module = _module()
-    cancelled = FakeProvider("gemini", asyncio.CancelledError())
-    fallback = FakeProvider("groq", {"verdetto": "si"})
+    cancelled = FakeProvider("primary_stub", asyncio.CancelledError())
+    fallback = FakeProvider("secondary_stub", {"verdetto": "si"})
     recorded = []
 
     async def record(attempt):
@@ -310,7 +310,7 @@ async def test_audit_false_suppresses_records_but_keeps_returned_attempts(struct
         recorded.append(attempt)
 
     got = await module.StructuredAIRouter(
-        providers=(FakeProvider("gemini"),),
+        providers=(FakeProvider("primary_stub"),),
         deadline_seconds=25,
         recorder=record,
     ).generate(structured_request, session_id=7, validate=parse_verdict, audit=False)
@@ -331,7 +331,7 @@ async def test_audit_failure_never_replaces_valid_result_or_leaks_exception(
 
     with caplog.at_level(logging.ERROR):
         got = await module.StructuredAIRouter(
-            providers=(FakeProvider("gemini", model=forged_model),),
+            providers=(FakeProvider("openrouter", model=forged_model),),
             deadline_seconds=25,
             recorder=broken,
         ).generate(structured_request, session_id=7, validate=parse_verdict)
@@ -342,7 +342,7 @@ async def test_audit_failure_never_replaces_valid_result_or_leaks_exception(
     assert "forged-log-line" not in caplog.text
     assert structured_request.system_prompt not in caplog.text
     assert structured_request.user_prompt not in caplog.text
-    assert "provider=gemini" in caplog.text
+    assert "provider=openrouter" in caplog.text
 
 
 async def test_audit_log_allowlists_a_malformed_adapter_provider(structured_request, caplog):
@@ -353,7 +353,7 @@ async def test_audit_log_allowlists_a_malformed_adapter_provider(structured_requ
 
     with caplog.at_level(logging.ERROR):
         await module.StructuredAIRouter(
-            providers=(FakeProvider("gemini\nforged-log-line"),),
+            providers=(FakeProvider("primary_stub\nforged-log-line"),),
             deadline_seconds=25,
             recorder=broken,
         ).generate(structured_request, session_id=7, validate=parse_verdict)
@@ -369,13 +369,13 @@ async def test_audit_failure_does_not_stop_provider_fallback(structured_request)
         raise RuntimeError("db unavailable")
 
     first = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
             "down", kind=structured_ai.StructuredAIErrorKind.network,
-            provider="gemini",
+            provider="primary_stub",
         ),
     )
-    second = FakeProvider("groq", {"verdetto": "si"})
+    second = FakeProvider("secondary_stub", {"verdetto": "si"})
     got = await module.StructuredAIRouter(
         providers=(first, second), deadline_seconds=25, recorder=broken,
     ).generate(structured_request, session_id=7, validate=parse_verdict)
@@ -395,7 +395,7 @@ async def test_hanging_audit_cannot_delay_a_valid_result_past_route_deadline(
 
     got = await asyncio.wait_for(
         module.StructuredAIRouter(
-            providers=(FakeProvider("gemini"),), deadline_seconds=0.01,
+            providers=(FakeProvider("primary_stub"),), deadline_seconds=0.01,
             recorder=hanging,
         ).generate(structured_request, session_id=7, validate=parse_verdict),
         timeout=0.1,
@@ -408,8 +408,8 @@ async def test_domain_structured_error_retains_raw_usage_without_opening_breaker
     structured_request,
 ):
     module = _module()
-    first = FakeProvider("gemini", {"verdetto": "sì"}, {"verdetto": "si"})
-    second = FakeProvider("groq", {"verdetto": "no"})
+    first = FakeProvider("primary_stub", {"verdetto": "sì"}, {"verdetto": "si"})
+    second = FakeProvider("secondary_stub", {"verdetto": "no"})
 
     def domain_validate(value):
         if value["verdetto"] == "sì":
@@ -439,8 +439,8 @@ async def test_unexpected_validation_structured_error_propagates_without_fallbac
     structured_request,
 ):
     module = _module()
-    first = FakeProvider("gemini")
-    second = FakeProvider("groq")
+    first = FakeProvider("primary_stub")
+    second = FakeProvider("secondary_stub")
     sentinel = structured_ai.StructuredAIError(
         "validator infrastructure failure", kind=structured_ai.StructuredAIErrorKind.network,
     )
@@ -462,9 +462,9 @@ async def test_forged_result_metadata_is_rejected_or_canonicalized_before_audit(
 ):
     module = _module()
     forged = ForgedMetadataProvider(
-        "gemini", raw_provider="openrouter", raw_model="forged\nmodel",
+        "primary_stub", raw_provider="openrouter", raw_model="forged\nmodel",
     )
-    fallback = FakeProvider("groq")
+    fallback = FakeProvider("secondary_stub")
     recorded = []
 
     async def record(attempt):
@@ -477,7 +477,7 @@ async def test_forged_result_metadata_is_rejected_or_canonicalized_before_audit(
     assert got.value is Verdict.si
     assert (forged.calls, fallback.calls) == (1, 1)
     assert [(item.provider, item.model) for item in recorded] == [
-        ("gemini", "gemini/test"), ("groq", "groq/test"),
+        ("primary_stub", "primary_stub/test"), ("secondary_stub", "secondary_stub/test"),
     ]
     assert recorded[0].outcome == "invalid_schema"
 
@@ -485,7 +485,7 @@ async def test_forged_result_metadata_is_rejected_or_canonicalized_before_audit(
 async def test_success_uses_attempted_adapter_metadata_not_raw_model(structured_request):
     module = _module()
     provider = ForgedMetadataProvider(
-        "gemini", raw_provider="gemini", raw_model="forged\nmodel",
+        "primary_stub", raw_provider="primary_stub", raw_model="forged\nmodel",
     )
     recorded = []
 
@@ -496,8 +496,8 @@ async def test_success_uses_attempted_adapter_metadata_not_raw_model(structured_
         providers=(provider,), deadline_seconds=25, recorder=record,
     ).generate(structured_request, session_id=7, validate=parse_verdict)
 
-    assert (got.provider, got.model) == ("gemini", "gemini/test")
-    assert (recorded[0].provider, recorded[0].model) == ("gemini", "gemini/test")
+    assert (got.provider, got.model) == ("primary_stub", "primary_stub/test")
+    assert (recorded[0].provider, recorded[0].model) == ("primary_stub", "primary_stub/test")
 
 
 async def test_concurrent_breaker_failures_keep_the_longest_open_deadline(
@@ -508,7 +508,7 @@ async def test_concurrent_breaker_failures_keep_the_longest_open_deadline(
 
     class ConcurrentProvider(FakeProvider):
         def __init__(self):
-            super().__init__("gemini")
+            super().__init__("primary_stub")
             self.waiters: list[asyncio.Future[BaseException]] = []
             self.ready = asyncio.Event()
 
@@ -579,8 +579,8 @@ async def test_asyncio_timeout_uses_8_8_9_budget_and_deadline_is_typed(
 
     monkeypatch.setattr(module.asyncio, "timeout", TimeoutAtExit)
     providers = (
-        FakeProvider("gemini", timeout_seconds=8),
-        FakeProvider("groq", timeout_seconds=8),
+        FakeProvider("primary_stub", timeout_seconds=8),
+        FakeProvider("secondary_stub", timeout_seconds=8),
         FakeProvider("openrouter", timeout_seconds=12),
     )
     recorded = []
@@ -602,10 +602,10 @@ async def test_asyncio_timeout_uses_8_8_9_budget_and_deadline_is_typed(
 
 async def test_schema_generation_failure_keeps_free_lane_available_next_turn(structured_request):
     free = FakeProvider(
-        "groq",
+        "secondary_stub",
         structured_ai.StructuredAIError(
             "invalid generation", kind=structured_ai.StructuredAIErrorKind.invalid_schema,
-            provider="groq", status=400,
+            provider="secondary_stub", status=400,
         ),
         {"verdetto": "si"},
     )
@@ -618,7 +618,7 @@ async def test_schema_generation_failure_keeps_free_lane_available_next_turn(str
         structured_request, session_id=None, validate=parse_verdict, audit=False,
     )
     assert first.provider == "openrouter"
-    assert second.provider == "groq"
+    assert second.provider == "secondary_stub"
     assert free.calls == 2 and paid.calls == 1
 
 
@@ -626,15 +626,15 @@ async def test_absolute_deadline_stops_before_next_provider(structured_request):
     module = _module()
     clock = FakeClock()
     first = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
             "down", kind=structured_ai.StructuredAIErrorKind.network,
-            provider="gemini",
+            provider="primary_stub",
         ),
         clock=clock,
         elapsed=25,
     )
-    second = FakeProvider("groq")
+    second = FakeProvider("secondary_stub")
 
     with pytest.raises(structured_ai.StructuredAIError) as raised:
         await module.StructuredAIRouter(
@@ -665,13 +665,13 @@ async def test_breaker_default_delay_matrix_is_observable(structured_request, ki
     clock = FakeClock()
     error_kind = structured_ai.StructuredAIErrorKind(kind)
     primary = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
-            "safe", kind=error_kind, provider="gemini",
+            "safe", kind=error_kind, provider="primary_stub",
         ),
         {"verdetto": "si"},
     )
-    fallback = FakeProvider("groq", {"verdetto": "no"})
+    fallback = FakeProvider("secondary_stub", {"verdetto": "no"})
     router = module.StructuredAIRouter(
         providers=(primary, fallback), deadline_seconds=25, clock=clock,
     )
@@ -697,16 +697,16 @@ async def test_retry_after_is_authoritative_for_breaker(structured_request):
     module = _module()
     clock = FakeClock()
     primary = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
             "slow",
             kind=structured_ai.StructuredAIErrorKind.rate_limit,
-            provider="gemini",
+            provider="primary_stub",
             retry_after_seconds=7,
         ),
         {"verdetto": "si"},
     )
-    fallback = FakeProvider("groq", {"verdetto": "no"})
+    fallback = FakeProvider("secondary_stub", {"verdetto": "no"})
     router = module.StructuredAIRouter(
         providers=(primary, fallback), deadline_seconds=25, clock=clock,
     )
@@ -733,15 +733,15 @@ async def test_retry_after_is_authoritative_for_breaker(structured_request):
 async def test_output_failures_do_not_open_global_breaker(structured_request, kind):
     module = _module()
     primary = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
             "bad output",
             kind=structured_ai.StructuredAIErrorKind(kind),
-            provider="gemini",
+            provider="primary_stub",
         ),
         {"verdetto": "si"},
     )
-    fallback = FakeProvider("groq", {"verdetto": "no"})
+    fallback = FakeProvider("secondary_stub", {"verdetto": "no"})
     router = module.StructuredAIRouter(
         providers=(primary, fallback), deadline_seconds=25,
     )
@@ -760,15 +760,15 @@ async def test_output_failures_do_not_open_global_breaker(structured_request, ki
 async def test_breaker_key_includes_model(structured_request):
     module = _module()
     model_a = FakeProvider(
-        "gemini",
+        "primary_stub",
         structured_ai.StructuredAIError(
             "down", kind=structured_ai.StructuredAIErrorKind.network,
-            provider="gemini",
+            provider="primary_stub",
         ),
-        model="gemini/model-a",
+        model="primary_stub/model-a",
     )
     model_b = FakeProvider(
-        "gemini", {"verdetto": "si"}, model="gemini/model-b",
+        "primary_stub", {"verdetto": "si"}, model="primary_stub/model-b",
     )
     router = module.StructuredAIRouter(
         providers=(model_a, model_b), deadline_seconds=25,
@@ -810,7 +810,7 @@ def test_factory_ignores_legacy_free_order_and_only_checks_openrouter(monkeypatc
 @pytest.mark.parametrize("error_type", [TypeError, ValueError, RuntimeError])
 async def test_adapter_programming_error_never_triggers_paid_fallback(structured_request, error_type):
     sentinel = error_type("adapter defect")
-    primary = FakeProvider("gemini", sentinel)
+    primary = FakeProvider("primary_stub", sentinel)
     paid = FakeProvider("openrouter")
     router = _module().StructuredAIRouter(providers=(primary, paid), deadline_seconds=25)
 

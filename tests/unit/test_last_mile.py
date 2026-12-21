@@ -13,7 +13,7 @@ Two kinds dominate, and both only ever run in production:
     the bot's memory without bound. They are never reached in normal use because
     the thresholds are in the thousands;
   * **degrading instead of failing.** A catalog CSV with no usable rows, a poll
-    whose options are not JSON, a Groq call that never connects. In every case the
+    whose options are not JSON, a OpenRouter call that never connects. In every case the
     bot must keep working with a default rather than take the command down with it.
 """
 

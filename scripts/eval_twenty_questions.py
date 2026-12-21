@@ -21,12 +21,7 @@ def _parser() -> argparse.ArgumentParser:
         default="evals/twentyq/v2.jsonl",
         help="dataset JSONL sintetico (default: evals/twentyq/v2.jsonl)",
     )
-    parser.add_argument(
-        "--provider",
-        choices=("gemini", "groq", "openrouter", "chain"),
-        required=True,
-        help="provider singolo o catena ordinata",
-    )
+    parser.add_argument("--provider", choices=("openrouter",), default="openrouter")
     parser.add_argument(
         "--allow-paid-openrouter",
         action="store_true",
@@ -36,23 +31,23 @@ def _parser() -> argparse.ArgumentParser:
 
 
 async def _run(args: argparse.Namespace) -> dict[str, object]:
+    from config_data.config import settings
     from database.connection import create_tables
     from services.twenty_questions_eval import (
         build_runtime_router,
         evaluate_case,
         load_cases,
         new_budget_feature,
-        provider_names,
-        require_provider_keys,
         run_cases,
     )
 
-    names = provider_names(args.provider, allow_paid_openrouter=args.allow_paid_openrouter)
-    require_provider_keys(names)
-    budget_feature = new_budget_feature() if "openrouter" in names else None
-    if "openrouter" in names:
-        await create_tables()
-    router = build_runtime_router(names, budget_feature=budget_feature)
+    if not args.allow_paid_openrouter:
+        raise ValueError("OpenRouter requires --allow-paid-openrouter")
+    if not settings.openrouter_api_key:
+        raise ValueError("OPENROUTER_API_KEY")
+    budget_feature = new_budget_feature()
+    await create_tables()
+    router = build_runtime_router(budget_feature=budget_feature)
     summary = await run_cases(
         load_cases(Path(args.dataset)),
         lambda case: evaluate_case(case, router),

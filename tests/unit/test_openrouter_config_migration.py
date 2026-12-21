@@ -17,14 +17,45 @@ def test_old_dotenv_loads_without_reactivating_retired_routes(tmp_path):
         "ALDUINO_FREE_TIMEOUT_SECONDS=10\n"
         "AI_ENTERTAINMENT_FREE_TIMEOUT_SECONDS=10\n"
         "ALDUINO_TIMEOUT_SECONDS=15\n"
-        "GROQ_JUDGE_MODEL=openai/gpt-oss-120b\n",
+        "GROQ_API_KEY=unused\n"
+        "GEMINI_API_KEY=unused\n"
+        "TWENTYQ_GROQ_TIMEOUT_SECONDS=5\n"
+        "TWENTYQ_GEMINI_MODEL=retired\n"
+        "OPENROUTER_CHAT_MODELS=z-ai/glm-5.3-flash\n"
+        "OPENROUTER_FUN_MODELS=z-ai/glm-5.3-flash\n"
+        "OPENROUTER_LIGHT_MODELS=inclusionai/ling-3.0-flash\n"
+        "MODERATION_AI_MODEL=z-ai/glm-5.3-flash\n"
+        "TWENTYQ_OPENROUTER_MODEL=z-ai/glm-5.3-flash\n"
+        "OPENROUTER_JUDGE_MODEL=openai/gpt-oss-120b\n",
         encoding="utf-8",
     )
     configured = Settings(bot_token="x", _env_file=env)
-    assert configured.openrouter_judge_model == "openai/gpt-oss-120b"
-    assert configured.openrouter_chat_models == "z-ai/glm-5.3-flash"
+    assert configured.openrouter_judge_model == "deepseek/deepseek-v4.1-flash-1214"
+    assert {
+        configured.openrouter_chat_models, configured.openrouter_fun_models,
+        configured.openrouter_light_models, configured.twentyq_openrouter_model,
+        configured.moderation_ai_model,
+    } == {configured.openrouter_judge_model}
+    assert "unused" not in repr(configured)
     for name in ("alduino_provider", "alduino_fallback_to_groq", "twentyq_provider_order"):
         assert not hasattr(configured, name)
+
+
+def test_only_openrouter_endpoints_are_allowed():
+    with pytest.raises(ValueError, match="openrouter_url"):
+        Settings(bot_token="x", _env_file=None, openrouter_url="https://example.org/chat")
+
+
+def test_retired_models_migrate_in_existing_routes():
+    configured = Settings(
+        bot_token="x", _env_file=None,
+        openrouter_chat_models="openai/gpt-oss-120b,custom/model",
+        twentyq_openrouter_model=" openai/gpt-oss-20b ",
+        groq_judge_model="openai/gpt-oss-120b",
+    )
+    assert configured.openrouter_chat_models == "deepseek/deepseek-v4.1-flash-1214,custom/model"
+    assert configured.twentyq_openrouter_model == configured.openrouter_judge_model == "deepseek/deepseek-v4.1-flash-1214"
+    assert configured.moderation_ai_model == ""
 
 
 def test_uppercase_retired_arguments_are_also_accepted():

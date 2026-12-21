@@ -638,7 +638,7 @@ class TestTheGuardOrderIsLoadBearing:
     """Every guard runs *before* the judge, and the reason is the same each time:
     the judge is a paid, rate-limited external call. A message a guard already
     rejected must not cost quota, or anyone who has run out of attempts gets an
-    unlimited free channel to Groq just by typing.
+    unlimited access to OpenRouter just by typing.
 
     These assertions are what makes the order a fact instead of a comment — they
     were added after a mutation that moved the attempts check *after* the judge

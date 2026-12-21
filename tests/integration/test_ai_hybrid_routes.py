@@ -20,13 +20,12 @@ def hybrid_db(engine, monkeypatch):
     monkeypatch.setattr(ai_budget.settings, "ai_monthly_budget_usd", Decimal("5"))
     monkeypatch.setattr(ai_budget.settings, "openrouter_other_budget_usd", Decimal("1"))
     monkeypatch.setattr(ai_service.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(ai_service.settings, "gemini_api_key", "test-key")
-    monkeypatch.setattr(ai_service.settings, "openrouter_chat_models", "z-ai/glm-5.3-flash")
+    monkeypatch.setattr(ai_service.settings, "openrouter_chat_models", "deepseek/deepseek-v4.1-flash-1214")
     monkeypatch.setattr(ai_service.settings, "openrouter_url", "https://openrouter.test/chat")
     return factory
 
 
-async def test_paid_budget_off_blocks_even_when_free_credentials_exist(hybrid_db, monkeypatch):
+async def test_budget_off_blocks_before_network(hybrid_db, monkeypatch):
     monkeypatch.setattr(ai_budget.settings, "openrouter_other_budget_usd", Decimal("0"))
     with aioresponses() as mocked:
         with pytest.raises(AlduinoAIError):
@@ -37,14 +36,14 @@ async def test_paid_budget_off_blocks_even_when_free_credentials_exist(hybrid_db
         assert (await session.execute(select(AIUsageLog))).scalars().all() == []
 
 
-async def test_glm_fallback_keeps_branch_zdr_and_persistent_cost_accounting(hybrid_db, monkeypatch):
+async def test_deepseek_fallback_keeps_branch_zdr_and_persistent_cost_accounting(hybrid_db, monkeypatch):
     parent = SimpleNamespace(
         provider="gemini", provider_interaction_id="old-interaction",
         history_json=alduino_chat.encode_history((DialogueTurn("Mario gioca a Doom", "ricordo"),)),
     )
     with aioresponses() as mocked:
         mocked.post(ai_service.settings.openrouter_url, payload={
-            "model": "z-ai/glm-5.3-flash",
+            "model": "deepseek/deepseek-v4.1-flash-1214",
             "choices": [{"message": {"content": "<think>invisible</think>Doom, ricordo."}}],
             "usage": {"cost": .0001, "prompt_tokens": 100, "completion_tokens": 910,
                       "completion_tokens_details": {"reasoning_tokens": 900}},
@@ -55,8 +54,8 @@ async def test_glm_fallback_keeps_branch_zdr_and_persistent_cost_accounting(hybr
         )
     assert reply == GeneratedReply("Doom, ricordo.", "openrouter")
     sent = next(iter(mocked.requests.values()))[0].kwargs["json"]
-    assert sent["models"] == ["z-ai/glm-5.3-flash"]
-    assert sent["reasoning"]["effort"] == "high"
+    assert sent["models"] == ["deepseek/deepseek-v4.1-flash-1214"]
+    assert sent["reasoning"]["effort"] == "max"
     assert sent["provider"]["zdr"] and sent["provider"]["data_collection"] == "deny"
     assert "sort" not in sent["provider"]
     assert "Mario: Doom" in sent["messages"][1]["content"]
@@ -65,14 +64,14 @@ async def test_glm_fallback_keeps_branch_zdr_and_persistent_cost_accounting(hybr
     assert snapshot.spent_microusd == 100 and snapshot.reserved_microusd == 0
     async with hybrid_db() as session:
         row = (await session.execute(select(AIUsageLog))).scalar_one()
-        assert row.requested_model == row.actual_model == "z-ai/glm-5.3-flash"
+        assert row.requested_model == row.actual_model == "deepseek/deepseek-v4.1-flash-1214"
         assert row.reasoning_tokens == 900
         assert row.feature == "alduino_chat"
     lane = await ai_budget.feature_snapshot("openrouter_other")
     assert lane.spent_microusd == 100 and lane.reserved_microusd == 0
 
 
-async def test_exhausted_paid_lane_blocks_glm_before_network(hybrid_db, monkeypatch):
+async def test_exhausted_paid_lane_blocks_deepseek_before_network(hybrid_db, monkeypatch):
     monkeypatch.setattr(ai_budget.settings, "openrouter_other_budget_usd", Decimal("0"))
     # Any accidental POST would be recorded by aioresponses and fail this check.
     with aioresponses() as mocked:
@@ -85,20 +84,20 @@ async def test_prompt_cache_still_generates_fresh_answers_and_reserves_full_cost
     with aioresponses() as mocked:
         for text, cached, cost in (("prima", 0, .0001), ("seconda", 90, .00001)):
             mocked.post(ai_service.settings.openrouter_url, payload={
-                "model": "z-ai/glm-5.3-flash",
+                "model": "deepseek/deepseek-v4.1-flash-1214",
                 "choices": [{"message": {"content": text}}],
                 "usage": {"cost": cost, "prompt_tokens": 100, "completion_tokens": 10,
                           "prompt_tokens_details": {"cached_tokens": cached}},
             })
         answers = [await ai_service.generate_openrouter_completion(
             "s", "stesso input", 280, feature="cache_contract_test",
-            models=("z-ai/glm-5.3-flash",), require_zdr=True,
+            models=("deepseek/deepseek-v4.1-flash-1214",), require_zdr=True,
         ) for _ in range(2)]
         calls = next(iter(mocked.requests.values()))
     assert answers == ["prima", "seconda"] and len(calls) == 2
     first, second = (call.kwargs["json"] for call in calls)
     assert first == second
-    assert first["provider"]["zdr"] and first["max_tokens"] == 1304
+    assert first["provider"]["zdr"] and first["max_tokens"] == 2328
     async with hybrid_db() as session:
         rows = (await session.execute(select(AIUsageLog).order_by(AIUsageLog.cached_tokens))).scalars().all()
         assert len({row.request_id for row in rows}) == 2

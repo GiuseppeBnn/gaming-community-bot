@@ -2,7 +2,7 @@
 
 This is the part that has to be right, because it runs first and its "correct"
 is final: the model can only ever promote a local miss, never overturn a local
-hit. That ordering is what keeps the game playable when Groq is unreachable, and
+hit. That ordering is what keeps the game playable when OpenRouter is unreachable, and
 it is why the normalisation is pinned case by case rather than spot-checked.
 
 The shape gate is the other load-bearing rule. It reads like a UX nicety ("an

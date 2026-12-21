@@ -1310,7 +1310,7 @@ class TestV2PostCommitPresentation:
         monkeypatch.setattr(
             handler,
             "OpenRouterStructuredProvider",
-            lambda: (_ for _ in ()).throw(AssertionError("v2 constructed Gemini")),
+            lambda: (_ for _ in ()).throw(AssertionError("v2 constructed legacy provider")),
         )
         message = _Message("Domanda?")
 

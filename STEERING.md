@@ -32,7 +32,7 @@ Il **codice applicativo vive sotto `src/`**; i `tests/` restano nella root.
 | DB dev | SQLite (aiosqlite) | default in `.env` locale |
 | FSM storage | `MemoryStorage` (dev) / `RedisStorage` (prod) | configurabile via `.env` |
 | aiohttp | 3.10.11 | client async per tutte le chiamate LLM — **mai** librerie HTTP bloccanti |
-| LLM | OpenRouter | Ling 3.0 Flash per fun leggeri; GLM 5.3 Flash chat/fun/gioco, GPT-OSS 120B giudice strict; tutto nel budget |
+| LLM | OpenRouter | DeepSeek V4.1 Flash 1214 per tutte le richieste testuali |
 | ruff | 0.16.0 (dev) | **gate CI** su `src/`, ruleset `E9,F,B,ASYNC` — vedi sotto |
 | mypy | 2.3.0 (dev) | **gate CI**, non-strict, plugin `pydantic.mypy` — vedi sotto |
 
@@ -73,11 +73,8 @@ Campi importanti:
 - `daily_min_hours: int` (default 6) — gap minimo dall'ultima riscossione, **in AND** con il reset di mezzanotte del `/daily` (§10.a). Tenere **< 24**
 - `fsm_storage: str` — `"memory"` | `"redis"`. Il default del **campo** resta `"memory"` (dev e test); a spedire `redis` è **`.env.example`**, ed è un cambio del 2026-08-02: prima non lo faceva perché `_build_storage` intercettava solo l'`ImportError` del pacchetto e non una connessione fallita, quindi con Redis irraggiungibile il bot non degradava, **non partiva** — e perdere un flusso di creazione vale meno che perdere il bot. Ora quel baratto non esiste: `_build_storage` fa un `ping` all'avvio e, se Redis non risponde, logga un warning e riparte con `MemoryStorage`. Il costo residuo è dichiarato nel log: con la memoria, ogni conversazione FSM aperta muore al riavvio del container (Watchtower ricrea l'immagine ogni `WATCHTOWER_POLL_INTERVAL: 600`). Il degrado non è silenzioso: passa dagli alert admin (§26). **Trappola per chi un giorno adottasse una libreria che usa `StorageKey.destiny`** (`aiogram_dialog` lo fa: scrive stack e contesto sotto `"aiogd:stack:"` / `"aiogd:context:…"`): `DefaultKeyBuilder` **solleva `ValueError`** per qualunque destiny diverso da `"default"`, quindi servirebbe `key_builder=DefaultKeyBuilder(with_destiny=True)` in `_build_storage`, e con Redis raggiungibile il bot morirebbe al primo messaggio senza. Oggi **non** si passa, di proposito: nessun codice qui scrive un destiny non-default, e il flag aggiungerebbe un suffisso `:default` anche alle chiavi normali, orfanando le chiavi FSM già scritte. Costo zero adesso, da pagare una volta sola se e quando servirà
 - `redis_url: str`
-- `groq_api_key: str` — solo harness eval espliciti, non attiva traffico runtime
-- `groq_model: str` — default `"qwen/qwen3.8-27b"`; il default ritirato `qwen/qwen3.6-27b` (14 settembre 2026) viene normalizzato al successore anche da un `.env` esistente (`llama-3.3-70b-versatile` è **spento** dal 16 agosto 2026, come il `llama3-70b-8192` prima di lui)
-- `groq_reasoning_effort: str` — default `"none"`, mandato **solo se non vuoto**. `qwen3.8` supporta reasoning opzionale: `none` lo disabilita esplicitamente, mentre il parser elimina eventuali `<think>…</think>` residui. È specifico del modello (`openai/gpt-oss-*` rifiuta `"none"`), quindi si cambia insieme a `GROQ_MODEL`; svuotarlo omette il campo
-- **OpenRouter**: `openrouter_api_key`; CSV `openrouter_chat_models` / `openrouter_fun_models` (default GLM 5.3 Flash); tetti di prezzo e cap persistente 5 USD invariati. I selettori legacy vengono ritirati e ignorati in modo compatibile; non esistono route runtime gratuite. Thinking chat `high`/2048 indipendente dal profilo standard `low`/1024, sempre prenotato insieme alla risposta
-- **Gioco segreto v2**: `twentyq_v2_enabled` resta **false** fino al rollout; Solo OpenRouter usa timeout 12 s, deadline 25 s e storia bounded 24 turni / 12.000 caratteri. I lane cap 4 USD (`twentyq`) + 1 USD (altre richieste) vivono dentro il cap globale di 5 USD. Le regole 20 Domande sono **legacy v1**.
+- **OpenRouter** usa `deepseek/deepseek-v4.1-flash-1214` per chat, comandi, giochi, giudici e bozze abilitate. Il budget include il ragionamento.
+- **Gioco segreto v2**: `twentyq_v2_enabled` resta **false** fino al rollout; Solo OpenRouter usa timeout 20 s, deadline 25 s e storia bounded 24 turni / 12.000 caratteri. I lane cap 4 USD (`twentyq`) + 1 USD (altre richieste) vivono dentro il cap globale di 5 USD. Le regole 20 Domande sono **legacy v1**.
 - **Contesto Alduino**: `alduino_capture_group_context` abilita sia scrittura sia lettura del transcript ambientale; `alduino_group_context_messages` / `_chars` limitano ciò che esce, `alduino_group_memory_rows` limita il rolling transcript locale. La cattura completa richiede privacy mode Telegram disabilitata
 - `ai_cooldown_seconds: int` (default 10) — cooldown condiviso comandi AI/chat per non-admin
 - `external_moderation: bool = False` — delega delle azioni disciplinari per tutta l’istanza (§18).
@@ -1034,10 +1031,10 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
 
 ### ai_service — gateway OpenRouter-only
 
-- Runtime solo OpenRouter: chat, fun, gioco segreto v2 e legacy v1, giudice Guess/Sound.
-  Nessun tentativo Gemini/Groq, nemmeno con chiavi legacy presenti o dopo errore paid.
-- Selettori legacy in `.env` riconosciuti e normalizzati a `openrouter`.
-  Campi di routing ritirati e scartati da una whitelist di compatibilità; adapter free solo negli harness opt-in.
+- OpenRouter gestisce chat, fun, gioco segreto v2 e legacy v1, giudice Guess/Sound,
+  bozze di moderazione e valutazioni sintetiche. Gli script richiedono `--allow-paid-openrouter`.
+- Solo le chiavi obsolete note sono tollerate nei vecchi `.env`. I modelli ritirati
+  migrano a DeepSeek V4.1 Flash 1214. Il client accetta gli endpoint HTTPS OpenRouter globale ed europeo.
 - Chat/fun: un tentativo applicativo e circuit breaker per workload/modello (60 s
   transitori, 900 s sui 400/401/403/404), deadline totale 30 s. Cancellation e bug propagano.
   OpenRouter può fare failover tra endpoint entro gli stessi vincoli, senza retry paid locali.
@@ -1047,7 +1044,7 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
   - la chat Alduino forza anche `zdr=true`; la sua lista contiene soltanto modelli con endpoint ZDR;
   - `provider.max_price` deriva dai due tetti USD/1M della config: se i prezzi promozionali cambiano,
     la richiesta viene rifiutata invece di diventare silenziosamente costosa;
-  - le route GLM non inviano `provider.sort`: il bilanciamento predefinito di OpenRouter
+  - le route DeepSeek non inviano `provider.sort`: il bilanciamento predefinito di OpenRouter
     combina prezzo e outage recenti. Forzare `price` disabiliterebbe quel bilanciamento;
     `max_price` resta un hard cap. Non si cambia provider fisso, non si
     allentano ZDR/schema strict. Anche lo structured usa `allow_fallbacks=true`:
@@ -1061,10 +1058,9 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
   - la reference autorevole di Alduino omette solo l'uso bare duplicato del comando
     già scritto a inizio riga; sintassi con argomenti, alias, summary e details sono
     preservati integralmente. I renderer della guida Telegram non cambiano;
-  - GLM 5.3 Flash ha thinking obbligatorio: chat `high` con allowance 2048, resto `low`
-    con `OPENROUTER_REASONING_TOKEN_ALLOWANCE` (1024); sempre `exclude=true`.
-    Cap totale = risposta + allowance, interamente prenotato. GPT-OSS del giudice resta low/1024.
-    Altri modelli mantengono `none`; liste con policy miste sono rifiutate prima della rete.
+  - DeepSeek usa `max` per la chat e tutti i verdetti dei giochi, `high` per le altre richieste.
+    Il budget prenota la risposta e il margine di ragionamento (3072 in chat, 2048 altrove).
+    Il payload richiede `exclude=true`. Le liste con profili misti sono rifiutate prima della rete.
     Anche l'adapter structured usa questa policy senza cambiare lo schema strict;
   - timeout/network ambiguo viene contabilizzato al costo massimo prenotato; un non-200 noto costa 0.
 - Prima della rete `ai_budget.reserve` fa un `UPDATE ... WHERE spent + reserved + estimate <= cap`
@@ -1075,12 +1071,10 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
   entrambi allo stesso valore (o la key più bassa). Sono due barriere indipendenti.
 - `temperature` resta per-comando; default 0.9 e override /dialetto 0.5.
   Il profilo chat non aumenta thinking, timeout o riserve dei giudici e del gioco.
-- Tier fun espliciti: `/maestro`, `/drama`, `/insulta` passano `tier=light`, selezionano
-  `OPENROUTER_LIGHT_MODELS` (Ling 3.0 Flash, reasoning none, nessuna allowance) e registrano
-  `entertainment_light` nella stessa lane budget `openrouter_other`. Gli altri comandi restano
-  standard/GLM. Nessun classificatore AI per scegliere la corsia e nessun retry verso il modello
-  grande dopo un timeout ambiguo. Lo smoke harness usa gli stessi tier e il profilo chat anche
-  nel preflight del costo. Ragionamento alto non implica una latenza minima o qualità garantita.
+- `/maestro`, `/drama` e `/insulta` usano `OPENROUTER_LIGHT_MODELS`
+  con la voce `entertainment_light` nel budget `openrouter_other`. Il modello predefinito
+  e l’effort sono gli stessi degli altri comandi comici. Lo script di valutazione
+  usa gli stessi profili per stimare il costo prima della richiesta.
 - Costante `AI_FALLBACK_MESSAGE = "I server sono a fuoco, riprova dopo."` — usata dagli handler su `AIServiceError`.
 
 ### fun_ai — handler
@@ -1132,7 +1126,7 @@ Comandi comici "one-shot" che rielaborano un messaggio via LLM. Tono edgy/satiri
 
 - Per cambiare modello OpenRouter si modifica la corsia corretta, verificando policy di reasoning,
   schema e prezzi. Un modello non-ZDR non entra nella chat raw; nessun ripiego verso gratuiti.
-- **Un modello che rifiuta non è utilizzabile qui.** `openai/gpt-oss-120b`, provato sugli otto prompt veri, ha risposto «I'm sorry, but I can't comply with that.» a `/complotto` e `/insulta`: il `_STYLE` condiviso è satira nera per contratto. Prima di sostituire il modello, fallo girare su tutti e otto i comandi e leggi le risposte — un modello si sceglie sull'output, non sul benchmark.
+- Valutare tono, rifiuti, latenza e costo sugli otto prompt sintetici prima di sostituire i modelli creativi.
 - `generate_completion` **ripulisce** un eventuale `<think>…</think>` dalla risposta e alza `AIServiceError` se non resta niente. Il solo flag di esclusione non basta: la rete sta anche nel parsing.
 - Nuovi comandi AI vanno aggiunti a `_GROUP_COMMANDS` (`main.py`) e alla sezione 🤖 di `/help` (`common.py`).
 
@@ -1644,12 +1638,11 @@ righe `unverified` **non** si mettono in cache: non sono un verdetto, sono l'ass
 riusarle renderebbe permanente un singolo outage.
 
 **Regola di sicurezza non negoziabile: l'output testuale del modello non raggiunge mai un
-giocatore.** Si estrae esclusivamente l'enum `correct|series|wrong`. Lo schema JSON (`strict`, constrained
-decoding su `openai/gpt-oss-*`) **non ha campi liberi apposta**: non c'è niente nella risposta
-che possa riportare indietro la soluzione a chi provi a farsela dire.
+giocatore.** Si estrae esclusivamente l’enum `correct|series|wrong`.
+Lo schema JSON strict esclude campi liberi che potrebbero rivelare la soluzione.
 
-`OPENROUTER_JUDGE_MODEL=openai/gpt-oss-120b` resta separato dal modello creativo.
-Il modello resta invariato; prompt `guess-equivalence-v2`, schema `game-match-v2`.
+`OPENROUTER_JUDGE_MODEL=deepseek/deepseek-v4.1-flash-1214` è configurabile separatamente.
+Usa il prompt `guess-equivalence-v2` e lo schema `game-match-v2`.
 `judge_equivalence` riutilizza `OpenRouterStructuredProvider` con temperatura 0,
 schema enum strict, ZDR, tetti di prezzo e lane `openrouter_other`.
 Non crea una seconda implementazione della contabilizzazione.
@@ -1663,9 +1656,9 @@ autorevole, anche su un precedente `series`. Nessuna migrazione: la colonna è g
 
 ### Il budget di token del giudice — la regressione da non rifare
 
-GPT-OSS ha reasoning obbligatorio: il limite include sia reasoning sia JSON.
-32 token per la risposta più `OPENROUTER_REASONING_TOKEN_ALLOWANCE` (default 1024),
-effort `low`, ragionamento escluso dalla risposta. Tutto il tetto è prenotato
+Il giudice richiede effort `max` con timeout di 20 secondi. Il limite di 32 token per
+il JSON si somma a `OPENROUTER_REASONING_TOKEN_ALLOWANCE` (2048 di default).
+Il ragionamento è escluso dalla risposta. Tutto il tetto è prenotato
 prima della rete. Schema/parsing rifiutano numeri, booleani, enum sconosciuti, prose o campi extra.
 
 ### Quando il giudice non risponde
@@ -2073,10 +2066,11 @@ DAILY_REWARD_COINS=100
 FSM_STORAGE=redis
 REDIS_URL=redis://redis:6379/0
 OPENROUTER_API_KEY=...                 # unica chiave LLM runtime, mai pubblicarla
-OPENROUTER_CHAT_MODELS=z-ai/glm-5.3-flash
-OPENROUTER_FUN_MODELS=z-ai/glm-5.3-flash
-OPENROUTER_JUDGE_MODEL=openai/gpt-oss-120b
-TWENTYQ_OPENROUTER_MODEL=z-ai/glm-5.3-flash
+OPENROUTER_CHAT_MODELS=deepseek/deepseek-v4.1-flash-1214
+OPENROUTER_FUN_MODELS=deepseek/deepseek-v4.1-flash-1214
+OPENROUTER_LIGHT_MODELS=deepseek/deepseek-v4.1-flash-1214
+OPENROUTER_JUDGE_MODEL=deepseek/deepseek-v4.1-flash-1214
+TWENTYQ_OPENROUTER_MODEL=deepseek/deepseek-v4.1-flash-1214
 AI_MONTHLY_BUDGET_USD=5.00
 TWENTYQ_OPENROUTER_BUDGET_USD=4.00
 OPENROUTER_OTHER_BUDGET_USD=1.00
@@ -2164,7 +2158,7 @@ tests/
 │   ├── test_catalog_loader.py # parse CSV trofei/ranghi/cosmetici/consumabili/categorie + condition_param + fallback + righe malformate
 │   ├── test_locanda_catalog.py # helper consumabili (sync) + describe_condition (item/category/podio/collection)
 │   ├── test_group_guard.py   # invalidate_cache, _chat_type, _NON_MEMBER_STATUSES
-│   ├── test_ai_service.py    # Groq client (aioresponses): success/timeout/http/malformed/no-key
+│   ├── test_ai_service.py    # OpenRouter client (aioresponses): success/timeout/http/malformed/no-key
 │   ├── test_moderation_service.py # parse_duration + mappatura errori (Bot fake)
 │   ├── test_admin_filter.py  # is_admin (admin_ids, cache TG mockata, fail-closed)
 │   ├── test_ai_cooldown.py   # _check_cooldown (esenzione admin, finestra, check non consuma)
@@ -2337,7 +2331,7 @@ manutenuta (da lì la env var che forza la versione dell'API Docker: quella imma
 la 1.25, rifiutata dai daemon moderni) e monta `/var/run/docker.sock` in **lettura e
 scrittura**, che sull'host equivale a root. Cioè: la cosa che aggiorna il bot da sola non è
 fissata a un digest e ha le chiavi di casa. Con quel socket, `docker inspect` espone anche
-`BOT_TOKEN`, `GROQ_API_KEY`, la password Postgres e `TELEGRAM_SESSION` — quest'ultima è una
+`BOT_TOKEN`, `OPENROUTER_API_KEY`, la password Postgres e `TELEGRAM_SESSION` — quest'ultima è una
 credenziale di account **completo**, non del bot.
 
 **Consapevole, e si tiene così.** Le alternative sono state guardate e scartate: fissare un
@@ -2569,10 +2563,8 @@ nuovi avvii: la discovery associa il primo task pending `close`/`lock`/`expire`
 alla coppia `(tipo, id)`, anche quando una chiusura è già scaduta, e mantiene
 esclusi gli avvii passati. I sondaggi running partecipano a `discover_open`.
 Il dossier live di Alduino include data/ora della community e scadenze locali.
-La chat può usare il transcript ambientale solo sulla route OpenRouter ZDR;
-`ALDUINO_PROVIDER=openrouter` la seleziona direttamente, sempre entro il cap
-`OPENROUTER_OTHER_BUDGET_USD`. Gli adapter gratuiti mantengono il contesto del
-ramo e i dati live, senza ricevere il transcript ambientale.
+La chat invia il transcript ambientale solo su OpenRouter ZDR, entro il tetto
+`OPENROUTER_OTHER_BUDGET_USD`.
 
 I giochi AI persistenti condividono `AIGameSession` (aggregate e lifecycle) e
 `AIGameTurn` (ledger append-only), mentre ogni strategia possiede una tabella di
@@ -2663,15 +2655,11 @@ rimborso retroattivo né riscrittura dei turni già registrati. Prompt v4 e sche
 `twentyq-verdict-v2` distinguono assenza di informazioni da negazione; il dataset
 v2 dà prove negative esplicite ai casi NO, conservando v1 per confronti storici.
 L'astensione riduce risposte speculative ma non certifica la correttezza dell'AI;
-il runtime OpenRouter applica thinking `low` e aggiunge 1024 token di margine al cap di risposta. I log del provider non devono mai includere
+il runtime OpenRouter applica thinking `max` e aggiunge 2048 token di margine al cap di risposta. I log del provider non devono mai includere
 content, reasoning o `thoughtSignature`, ma solo metadati operativi e conteggi token.
 Dal prompt `twentyq-question-v2` la cronologia da quattro turni è codificata come
 colonne/righe, conservando ogni domanda e verdetto; sotto questa soglia mantiene
-gli oggetti originali. L'adapter Groq, solo per eval offline, aggiunge 512 token di margine al limite
-di risposta perché GPT-OSS conta il reasoning nello stesso tetto. Il codice
-esatto `json_validate_failed` su HTTP 400 è `invalid_schema`, così un errore di
-generazione non apre il breaker di configurazione per 15 minuti. Gli altri 400
-restano `configuration`. Vedi `docs/ai-token-audit-2026-09-15.md` per misure e fonti.
+gli oggetti originali.
 Il factory runtime costruisce soltanto OpenRouter, anche con vecchie catene nel `.env`, soggetto al cap
 globale e al lane cap. Budget e audit usano sessioni tecniche prompt-free: sono l'eccezione
 esplicita al normale owner handler. `scripts/eval_twenty_questions.py` è un harness opt-in

@@ -8,15 +8,13 @@ from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from time import monotonic
-from typing import Literal, cast
+from typing import cast
 from uuid import uuid4
 
 from config_data.config import settings
 from services import ai_budget
 from services.ai_game_types import QuestionContextTurn, QuestionVerdict
 from services.structured_ai import (
-    GeminiStructuredProvider,
-    GroqStructuredProvider,
     OpenRouterStructuredProvider,
     ProviderName,
     StructuredAIError,
@@ -30,7 +28,6 @@ from services.twenty_questions_ai import (
 )
 from services.twenty_questions_rules import normalize_turn_input
 
-ProviderChoice = Literal["gemini", "groq", "openrouter", "chain"]
 _MAX_CASES = 10_000
 _MAX_LINE_BYTES = 32_768
 _MAX_CASE_ID_CHARS = 128
@@ -75,23 +72,6 @@ class EvalObservation:
 
 
 EvalRunner = Callable[[EvalCase], Awaitable[EvalObservation]]
-
-
-def provider_names(
-    choice: ProviderChoice, *, allow_paid_openrouter: bool,
-) -> tuple[ProviderName, ...]:
-    """Return the explicit provider sequence permitted for this eval run."""
-    if choice == "openrouter":
-        if not allow_paid_openrouter:
-            raise ValueError("OpenRouter requires --allow-paid-openrouter")
-        return ("openrouter",)
-    if choice == "chain":
-        return (
-            ("gemini", "groq", "openrouter")
-            if allow_paid_openrouter
-            else ("gemini", "groq")
-        )
-    return (choice,)
 
 
 def new_budget_feature() -> str:
@@ -279,31 +259,10 @@ async def evaluate_case(case: EvalCase, router: StructuredAIRouter) -> EvalObser
     )
 
 
-def require_provider_keys(names: Sequence[ProviderName]) -> None:
-    """Reject an explicitly selected unconfigured provider without exposing a value."""
-    variables = {
-        "gemini": ("gemini_api_key", "GEMINI_API_KEY"),
-        "groq": ("groq_api_key", "GROQ_API_KEY"),
-        "openrouter": ("openrouter_api_key", "OPENROUTER_API_KEY"),
-    }
-    for name in names:
-        setting_name, variable = variables[name]
-        if not getattr(settings, setting_name):
-            raise ValueError(variable)
-
-
-def build_runtime_router(
-    names: Sequence[ProviderName], *, budget_feature: str | None = None,
-) -> StructuredAIRouter:
-    """Reuse runtime adapters while limiting the eval to its approved provider list."""
-    available: dict[ProviderName, StructuredAIProvider] = {
-        "gemini": cast(StructuredAIProvider, GeminiStructuredProvider()),
-        "groq": cast(StructuredAIProvider, GroqStructuredProvider()),
-        "openrouter": cast(
-            StructuredAIProvider, OpenRouterStructuredProvider(budget_feature=budget_feature),
-        ),
-    }
+def build_runtime_router(*, budget_feature: str) -> StructuredAIRouter:
+    """Use the game adapter with separate attribution for this evaluation."""
+    provider = OpenRouterStructuredProvider(budget_feature=budget_feature)
     return StructuredAIRouter(
-        providers=tuple(available[name] for name in names),
+        providers=(cast(StructuredAIProvider, provider),),
         deadline_seconds=settings.twentyq_provider_deadline_seconds,
     )

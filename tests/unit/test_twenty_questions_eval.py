@@ -53,20 +53,10 @@ def _cli_module():
     return module
 
 
-def test_openrouter_requires_explicit_paid_flag():
-    """Removing the paid guard would allow an accidental charge."""
-    with pytest.raises(ValueError, match="allow-paid-openrouter"):
-        twenty_questions_eval.provider_names("openrouter", allow_paid_openrouter=False)
-
-
-def test_chain_excludes_paid_lane_without_flag():
-    """Appending OpenRouter unconditionally would turn a free eval into a paid one."""
-    assert twenty_questions_eval.provider_names(
-        "chain", allow_paid_openrouter=False,
-    ) == ("gemini", "groq")
-    assert twenty_questions_eval.provider_names(
-        "chain", allow_paid_openrouter=True,
-    ) == ("gemini", "groq", "openrouter")
+@pytest.mark.parametrize("provider", ["chain", "groq", "gemini"])
+def test_eval_cli_rejects_retired_routes(provider):
+    with pytest.raises(SystemExit):
+        _cli_module()._parser().parse_args(["--provider", provider])
 
 
 def test_loader_decodes_a_bounded_valid_jsonl_case(tmp_path):
@@ -152,20 +142,15 @@ async def test_eval_loader_bounds_and_provider_failure_are_reported_without_case
     class FailingRouter:
         async def generate(self, *_args, **_kwargs):
             raise StructuredAIError(
-                "provider unavailable", kind=StructuredAIErrorKind.network, provider="groq",
+                "provider unavailable", kind=StructuredAIErrorKind.network, provider="openrouter",
             )
 
     observation = await twenty_questions_eval.evaluate_case(
         EvalCase("broken", "{}", (), "Q", QuestionVerdict.si), FailingRouter(),
     )
     assert (observation.error_kind, observation.provider, observation.schema_compliant) == (
-        "network", "groq", False,
+        "network", "openrouter", False,
     )
-
-
-def test_unknown_provider_choice_stays_a_single_explicit_eval_route():
-    """The CLI parser is the authority for accepted choices; the helper preserves an explicit choice."""
-    assert twenty_questions_eval.provider_names("gemini", allow_paid_openrouter=False) == ("gemini",)
 
 
 async def test_report_contains_aggregates_not_case_material():
@@ -180,11 +165,11 @@ async def test_report_contains_aggregates_not_case_material():
             case.expected,
             True,
             True,
-            "gemini",
+            "openrouter",
             10,
             0,
             None,
-            ai_budget.UsageMetrics("gemini/test", 2, 3, 0, 1),
+            ai_budget.UsageMetrics("fixture/test", 2, 3, 0, 1),
             7,
         )
 
@@ -192,7 +177,7 @@ async def test_report_contains_aggregates_not_case_material():
     rendered = json.dumps(asdict(report), sort_keys=True)
 
     assert (report.total, report.schema_compliant, report.correct) == (2, 2, 2)
-    assert report.latency_ms == {"gemini": 20}
+    assert report.latency_ms == {"openrouter": 20}
     assert report.usage.prompt_tokens == 4
     assert report.cost_microusd == 14
     for case in cases:
@@ -211,8 +196,8 @@ async def test_report_aggregates_failures_and_inconsistent_fallbacks():
     async def fake_runner(case: EvalCase) -> EvalObservation:
         if case.case_id == "one":
             return EvalObservation(
-                QuestionVerdict.si, True, False, "groq", 8, 1, None,
-                ai_budget.UsageMetrics("groq/test", 4, 2, None, None), 0,
+                QuestionVerdict.si, True, False, "openrouter", 8, 1, None,
+                ai_budget.UsageMetrics("fixture/test", 4, 2, None, None), 0,
             )
         return EvalObservation(
             None, False, False, None, 3, 0, "timeout", ai_budget.UsageMetrics(), 0,
@@ -222,9 +207,9 @@ async def test_report_aggregates_failures_and_inconsistent_fallbacks():
 
     assert report.correct == 1
     assert report.consistency_failures == 2
-    assert report.fallbacks == {"groq": 1}
+    assert report.fallbacks == {"openrouter": 1}
     assert report.errors == {"timeout": 1}
-    assert report.latency_ms == {"groq": 8, "unknown": 3}
+    assert report.latency_ms == {"openrouter": 8, "unknown": 3}
 
 
 async def test_paid_report_uses_its_exact_feature_charge_after_failed_call(monkeypatch):
@@ -256,7 +241,7 @@ async def test_free_report_never_reads_paid_budget(monkeypatch):
 
     async def free_runner(case: EvalCase) -> EvalObservation:
         return EvalObservation(
-            case.expected, True, True, "gemini", 1, 0, None, ai_budget.UsageMetrics(), 0,
+            case.expected, True, True, "openrouter", 1, 0, None, ai_budget.UsageMetrics(), 0,
         )
 
     monkeypatch.setattr(ai_budget, "feature_spend_microusd", feature_spend)
@@ -288,28 +273,9 @@ async def test_paid_report_replaces_success_attempt_cost_with_exact_feature_char
     assert report.cost_microusd == 19
 
 
-def test_provider_without_key_names_only_its_environment_variable(monkeypatch):
-    """An error that prints a key value would disclose a credential in local diagnostics."""
-    monkeypatch.setattr(twenty_questions_eval.settings, "gemini_api_key", "secret-value")
-    monkeypatch.setattr(twenty_questions_eval.settings, "groq_api_key", "")
-
-    with pytest.raises(ValueError, match=r"^GROQ_API_KEY$") as raised:
-        twenty_questions_eval.require_provider_keys(("groq",))
-
-    assert "secret-value" not in str(raised.value)
-
-
-def test_explicit_provider_is_built_even_when_runtime_order_omits_it(monkeypatch):
-    """Filtering a configured runtime order would make an explicit eval provider silently do nothing."""
-    from services.structured_ai_router import _reset_twenty_questions_router_for_tests
-
-    _reset_twenty_questions_router_for_tests()
-    try:
-        router = twenty_questions_eval.build_runtime_router(("gemini",))
-    finally:
-        _reset_twenty_questions_router_for_tests()
-
-    assert tuple(provider.name for provider in router.providers) == ("gemini",)
+def test_eval_uses_one_openrouter_adapter():
+    router = twenty_questions_eval.build_runtime_router(budget_feature="eval-test")
+    assert tuple(provider.name for provider in router.providers) == ("openrouter",)
 
 
 async def test_openrouter_runner_uses_runtime_lane_and_disables_audit(monkeypatch):
@@ -389,7 +355,7 @@ async def test_cli_rejects_unflagged_openrouter_before_database_or_router_work(m
     monkeypatch.setattr(
         twenty_questions_eval,
         "build_runtime_router",
-        lambda _names: calls.append("router"),
+        lambda **kwargs: calls.append("router"),
     )
 
     with pytest.raises(ValueError, match="allow-paid-openrouter"):
@@ -419,8 +385,9 @@ async def test_cli_initializes_budget_tables_before_a_paid_eval(monkeypatch):
 
     fake_connection.create_tables = create_tables
     monkeypatch.setitem(sys.modules, "database.connection", fake_connection)
-    monkeypatch.setattr(twenty_questions_eval, "require_provider_keys", lambda _names: None)
-    def build_runtime_router(_names, *, budget_feature):
+    monkeypatch.setattr(twenty_questions_eval.settings, "openrouter_api_key", "test-key")
+
+    def build_runtime_router(*, budget_feature):
         features.append(budget_feature)
         return object()
 

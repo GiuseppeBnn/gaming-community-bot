@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from services.structured_ai_router import ProviderAttemptRecord
 
 _BIGINT_MAX = 2**63 - 1
-_ALLOWED_PROVIDERS = frozenset({"gemini", "groq", "openrouter"})
+_ALLOWED_PROVIDERS = frozenset({"openrouter"})
 _ALLOWED_OUTCOMES = frozenset({
     "success", "failure", "missing_key", "authentication", "configuration",
     "quota", "rate_limit", "timeout", "network", "server", "refusal",

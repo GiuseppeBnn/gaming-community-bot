@@ -1,17 +1,17 @@
-"""Single-attempt, schema-constrained AI provider adapters."""
+"""Single-attempt, schema-constrained OpenRouter adapter."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
-from enum import Enum
 import json
 import logging
 import math
 import re
-from typing import Any, Literal, Protocol, overload
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from enum import Enum
+from typing import Any, Literal, Protocol
 
 import aiohttp
 
@@ -20,29 +20,12 @@ from services import ai_budget, ai_service
 
 log = logging.getLogger(__name__)
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-GROQ_URL = ai_service.GROQ_URL
-ThinkingLevel = Literal["minimal", "low", "medium", "high"]
-ProviderName = Literal["gemini", "groq", "openrouter"]
-_DEFAULT_GEMINI_THINKING_LEVEL: ThinkingLevel = "medium"
+ThinkingLevel = Literal["low", "high", "max"]
+ProviderName = Literal["openrouter"]
 _SETTLEMENT_CANCELLATION_GRACE_SECONDS = 1.0
 _PENDING_OPENROUTER_SETTLEMENTS: set[asyncio.Task[None]] = set()
-# GPT-OSS shares max_completion_tokens between reasoning and visible JSON.
-# A tiny verdict still needs headroom; an exhausted free attempt can otherwise
-# send the same prompt to the paid fallback. This is a ceiling, not a target.
-_GROQ_REASONING_TOKEN_ALLOWANCE = 512
 _SAFE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,127}\Z")
 _SAFE_FINISH_REASONS = frozenset({
-    "BLOCKLIST",
-    "IMAGE_SAFETY",
-    "LANGUAGE",
-    "MAX_TOKENS",
-    "OTHER",
-    "PROHIBITED_CONTENT",
-    "RECITATION",
-    "SAFETY",
-    "SPII",
-    "STOP",
     "content_filter",
     "length",
     "max_tokens",
@@ -173,21 +156,12 @@ async def _post_json_once(
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as client:
-            async with client.post(url, headers=headers, json=payload) as response:
+            async with client.post(
+                url, headers=headers, json=payload, allow_redirects=False,
+            ) as response:
                 if response.status != 200:
-                    body = await response.read()
+                    await response.read()
                     kind = _status_kind(response.status)
-                    if provider == "groq" and response.status == 400:
-                        # A generation/schema failure is not a broken model config.
-                        # Keep all provider-controlled text out of logs/exceptions;
-                        # only this known code affects classification and breakers.
-                        try:
-                            error_data = json.loads(body)
-                        except (ValueError, UnicodeError):
-                            error_data = None
-                        error = error_data.get("error") if isinstance(error_data, dict) else None
-                        if isinstance(error, dict) and error.get("code") == "json_validate_failed":
-                            kind = StructuredAIErrorKind.invalid_schema
                     retry_after = _retry_after_seconds(response.headers)
                     log.warning(
                         "Structured AI HTTP failure provider=%s model=%s status=%s "
@@ -337,9 +311,9 @@ def _validated_value(
     return value
 
 
-def _safe_model(data: Any, fallback: str, *, key: str = "model") -> str:
+def _safe_model(data: Any, fallback: str) -> str:
     if isinstance(data, dict):
-        actual = data.get(key)
+        actual = data.get("model")
         if isinstance(actual, str) and _SAFE_MODEL.fullmatch(actual) is not None:
             return actual
     return fallback
@@ -391,6 +365,12 @@ def _openai_value(
         )
     choice = choices[0]
     finish_reason = choice.get("finish_reason")
+    if finish_reason is not None and not isinstance(finish_reason, str):
+        raise StructuredAIError(
+            "malformed finish reason",
+            kind=StructuredAIErrorKind.malformed_json,
+            provider=provider,
+        )
     if finish_reason in {"length", "max_tokens"}:
         raise StructuredAIError(
             "structured output limit reached",
@@ -445,275 +425,6 @@ def _log_output_failure(
         metrics.reasoning_tokens,
         kind.value,
     )
-
-
-class GeminiStructuredProvider:
-    """Gemini REST adapter; legacy keyword calls remain until Task 8."""
-
-    name: ProviderName = "gemini"
-
-    @property
-    def model(self) -> str:
-        return settings.twentyq_gemini_model
-
-    @property
-    def timeout_seconds(self) -> float:
-        return settings.twentyq_gemini_timeout_seconds
-
-    @property
-    def configured(self) -> bool:
-        return bool(settings.gemini_api_key)
-
-    @overload
-    async def generate_json(
-        self, request: StructuredRequest,
-    ) -> StructuredProviderResult: ...
-
-    @overload
-    async def generate_json(
-        self,
-        request: None = None,
-        *,
-        system_prompt: str,
-        user_prompt: str,
-        schema: dict[str, Any],
-        max_output_tokens: int = 256,
-        thinking_level: ThinkingLevel | None = None,
-        temperature: float = 0.1,
-    ) -> dict[str, Any]: ...
-
-    async def generate_json(
-        self,
-        request: StructuredRequest | None = None,
-        *,
-        system_prompt: str | None = None,
-        user_prompt: str | None = None,
-        schema: dict[str, Any] | None = None,
-        max_output_tokens: int = 256,
-        thinking_level: ThinkingLevel | None = None,
-        temperature: float = 0.1,
-    ) -> StructuredProviderResult | dict[str, Any]:
-        legacy = request is None
-        if request is None:
-            if system_prompt is None or user_prompt is None or schema is None:
-                raise TypeError("legacy structured request requires prompts and schema")
-            request = StructuredRequest(
-                operation="twentyq_question",
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                schema_name="twentyq_verdict",
-                schema=schema,
-                prompt_version="legacy",
-                schema_version="legacy",
-                max_output_tokens=max_output_tokens,
-                temperature=temperature,
-                thinking_level=thinking_level,
-            )
-        result = await self._generate(request)
-        return result.value if legacy else result
-
-    async def _generate(self, request: StructuredRequest) -> StructuredProviderResult:
-        if not self.configured:
-            raise StructuredAIError(
-                "missing Gemini api key",
-                kind=StructuredAIErrorKind.missing_key,
-                provider=self.name,
-            )
-        thinking, total_tokens = ai_service.gemini_generation_policy(
-            self.model, request.thinking_level or _DEFAULT_GEMINI_THINKING_LEVEL,
-            request.max_output_tokens,
-        )
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": request.system_prompt}]},
-            "contents": [{
-                "role": "user",
-                "parts": [{"text": request.user_prompt}],
-            }],
-            "generationConfig": {
-                "temperature": request.temperature,
-                "maxOutputTokens": total_tokens,
-                "responseMimeType": "application/json",
-                "responseJsonSchema": request.schema,
-                "thinkingConfig": {
-                    "thinkingLevel": thinking,
-                },
-            },
-        }
-        if self.model.startswith(("gemini-3.", "gemini-4-")):
-            # Current Gemini models reject legacy sampling knobs.
-            payload["generationConfig"].pop("temperature")
-        data = await _post_json_once(
-            provider=self.name,
-            model=self.model,
-            url=f"{GEMINI_BASE_URL}/{self.model}:generateContent",
-            headers={"x-goog-api-key": settings.gemini_api_key},
-            payload=payload,
-            timeout_seconds=self.timeout_seconds,
-        )
-        model = _safe_model(data, self.model, key="modelVersion")
-        usage = data.get("usageMetadata") if isinstance(data, dict) else None
-        usage = usage if isinstance(usage, dict) else {}
-        metrics = ai_budget.UsageMetrics(
-            actual_model=model,
-            prompt_tokens=ai_service._usage_int(usage.get("promptTokenCount")),
-            completion_tokens=ai_service._usage_int(usage.get("candidatesTokenCount")),
-            reasoning_tokens=ai_service._usage_int(usage.get("thoughtsTokenCount")),
-            cached_tokens=ai_service._usage_int(usage.get("cachedContentTokenCount")),
-        )
-        finish_reason: str | None = None
-        try:
-            if not isinstance(data, dict):
-                raise StructuredAIError(
-                    "malformed Gemini envelope",
-                    kind=StructuredAIErrorKind.malformed_json,
-                    provider=self.name,
-                )
-            prompt_feedback = data.get("promptFeedback")
-            if (
-                isinstance(prompt_feedback, dict)
-                and isinstance(prompt_feedback.get("blockReason"), str)
-                and prompt_feedback["blockReason"]
-            ):
-                raise StructuredAIError(
-                    "provider refusal",
-                    kind=StructuredAIErrorKind.refusal,
-                    provider=self.name,
-                )
-            candidates = data.get("candidates")
-            if (
-                not isinstance(candidates, list)
-                or not candidates
-                or not isinstance(candidates[0], dict)
-            ):
-                raise StructuredAIError(
-                    "malformed Gemini candidates",
-                    kind=StructuredAIErrorKind.malformed_json,
-                    provider=self.name,
-                )
-            candidate = candidates[0]
-            raw_finish = candidate.get("finishReason")
-            finish_reason = raw_finish if isinstance(raw_finish, str) else None
-            if finish_reason == "MAX_TOKENS":
-                raise StructuredAIError(
-                    "structured output limit reached",
-                    kind=StructuredAIErrorKind.output_limit,
-                    provider=self.name,
-                )
-            if finish_reason in {
-                "SAFETY",
-                "BLOCKLIST",
-                "PROHIBITED_CONTENT",
-                "RECITATION",
-                "SPII",
-                "LANGUAGE",
-                "IMAGE_SAFETY",
-                "OTHER",
-            }:
-                raise StructuredAIError(
-                    "provider refusal",
-                    kind=StructuredAIErrorKind.refusal,
-                    provider=self.name,
-                )
-            content = candidate.get("content")
-            parts = content.get("parts") if isinstance(content, dict) else None
-            if not isinstance(parts, list):
-                raise StructuredAIError(
-                    "malformed Gemini content",
-                    kind=StructuredAIErrorKind.malformed_json,
-                    provider=self.name,
-                )
-            text = "".join(
-                part["text"]
-                for part in parts
-                if (
-                    isinstance(part, dict)
-                    and not part.get("thought")
-                    and isinstance(part.get("text"), str)
-                )
-            )
-            value = _validated_value(text, request=request, provider=self.name)
-        except StructuredAIError as exc:
-            _log_output_failure(
-                provider=self.name,
-                model=self.model,
-                finish_reason=finish_reason,
-                metrics=metrics,
-                kind=exc.kind,
-            )
-            raise
-        return StructuredProviderResult(value, self.name, model, metrics)
-
-
-class GroqStructuredProvider:
-    """One-request OpenAI-compatible Groq structured adapter."""
-
-    name: ProviderName = "groq"
-
-    @property
-    def model(self) -> str:
-        return settings.twentyq_groq_model
-
-    @property
-    def timeout_seconds(self) -> float:
-        return settings.twentyq_groq_timeout_seconds
-
-    @property
-    def configured(self) -> bool:
-        return bool(settings.groq_api_key)
-
-    async def generate_json(self, request: StructuredRequest) -> StructuredProviderResult:
-        if not self.configured:
-            raise StructuredAIError(
-                "missing Groq api key",
-                kind=StructuredAIErrorKind.missing_key,
-                provider=self.name,
-            )
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": request.schema_name,
-                    "strict": True,
-                    "schema": request.schema,
-                },
-            },
-            "reasoning_effort": "low",
-            "temperature": request.temperature,
-            "max_completion_tokens": (
-                request.max_output_tokens + _GROQ_REASONING_TOKEN_ALLOWANCE
-            ),
-        }
-        data = await _post_json_once(
-            provider=self.name,
-            model=self.model,
-            url=GROQ_URL,
-            headers={
-                "Authorization": f"Bearer {settings.groq_api_key}",
-                "Content-Type": "application/json",
-            },
-            payload=payload,
-            timeout_seconds=self.timeout_seconds,
-        )
-        model = _safe_model(data, self.model)
-        metrics, _cost = ai_service._openrouter_usage(data)
-        metrics = _metrics_for_model(metrics, model)
-        try:
-            value = _openai_value(data, request=request, provider=self.name)
-        except StructuredAIError as exc:
-            _log_output_failure(
-                provider=self.name,
-                model=self.model,
-                finish_reason=_openai_finish_reason(data),
-                metrics=metrics,
-                kind=exc.kind,
-            )
-            raise
-        return StructuredProviderResult(value, self.name, model, metrics)
 
 
 def _consume_cancelled_settlement(
@@ -866,6 +577,8 @@ class OpenRouterStructuredProvider:
         reasoning, total_tokens = ai_service.openrouter_generation_policy(
             (self.model,), request.max_output_tokens,
         )
+        if request.thinking_level and reasoning["effort"] != "none":
+            reasoning["effort"] = request.thinking_level
         try:
             reservation = await ai_budget.reserve(
                 feature=self._budget_feature or request.operation,

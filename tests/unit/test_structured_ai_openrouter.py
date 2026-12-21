@@ -81,25 +81,41 @@ def _request_count(mocked: aioresponses) -> int:
     return sum(len(calls) for calls in mocked.requests.values())
 
 
-async def test_glm_structured_keeps_strict_schema_and_reserves_thinking(
+async def test_deepseek_structured_keeps_strict_schema_and_reserves_thinking(
     openrouter, structured_request, monkeypatch,
 ):
-    monkeypatch.setattr(structured_ai.settings, "twentyq_openrouter_model", "z-ai/glm-5.3-flash")
+    monkeypatch.setattr(structured_ai.settings, "twentyq_openrouter_model", "deepseek/deepseek-v4.1-flash-1214")
     monkeypatch.setattr(structured_ai.settings, "openrouter_reasoning_token_allowance", 1024)
     payload = _response()
-    payload["model"] = "z-ai/glm-5.3-flash"
+    payload["model"] = "deepseek/deepseek-v4.1-flash-1214"
     with aioresponses() as mocked:
         mocked.post(structured_ai.settings.openrouter_url, payload=payload)
         result = await structured_ai.OpenRouterStructuredProvider().generate_json(structured_request)
-    assert result.model == "z-ai/glm-5.3-flash"
+    assert result.model == "deepseek/deepseek-v4.1-flash-1214"
     sent = next(iter(mocked.requests.values()))[0].kwargs["json"]
-    assert sent["reasoning"] == {"effort": "low", "exclude": True}
+    assert sent["reasoning"] == {"effort": "high", "exclude": True}
     assert sent["max_tokens"] == structured_request.max_output_tokens + 1024
     assert openrouter.reserve_kwargs["max_output_tokens"] == sent["max_tokens"]
     assert sent["response_format"]["json_schema"]["strict"] is True
     assert sent["provider"]["zdr"] and sent["provider"]["allow_fallbacks"]
     assert "sort" not in sent["provider"]
     assert sent["provider"]["max_price"] == {"prompt": .25, "completion": .6}
+
+
+async def test_explicit_judging_effort_preserves_existing_token_and_cost_ceiling(
+    openrouter, structured_request, monkeypatch,
+):
+    from dataclasses import replace
+
+    monkeypatch.setattr(structured_ai.settings, "twentyq_openrouter_model", "deepseek/deepseek-v4.1-flash-1214")
+    request = replace(structured_request, thinking_level="max")
+    with aioresponses() as mocked:
+        mocked.post(structured_ai.settings.openrouter_url, payload=_response())
+        await structured_ai.OpenRouterStructuredProvider().generate_json(request)
+    sent = next(iter(mocked.requests.values()))[0].kwargs["json"]
+    assert sent["reasoning"] == {"effort": "max", "exclude": True}
+    assert sent["max_tokens"] == request.max_output_tokens + structured_ai.settings.openrouter_reasoning_token_allowance
+    assert openrouter.reserve_kwargs["max_output_tokens"] == sent["max_tokens"]
 
 
 async def test_openrouter_structured_is_single_model_strict_zdr_and_accounted(
@@ -303,6 +319,13 @@ async def test_openrouter_cancellation_still_propagates_if_settlement_fails(
 @pytest.mark.parametrize(
     ("response", "kind"),
     [
+        ([], "malformed_json"),
+        ({"choices": []}, "malformed_json"),
+        ({"choices": [{"message": []}]}, "malformed_json"),
+        ({"choices": [{"finish_reason": [], "message": {}}]}, "malformed_json"),
+        (_response(["unexpected"]), "malformed_json"),
+        (_response("  "), "empty_output"),
+        (_response('{"verdetto":NaN}'), "malformed_json"),
         (_response("not-json"), "malformed_json"),
         (_response(None), "empty_output"),
         (_response("[]"), "invalid_schema"),

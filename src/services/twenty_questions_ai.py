@@ -154,7 +154,7 @@ def build_question_request(
         schema_version=SCHEMA_VERSION,
         max_output_tokens=32,
         temperature=0.1,
-        thinking_level="minimal",
+        thinking_level="max",
     )
 
 

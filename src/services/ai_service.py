@@ -21,28 +21,21 @@ from typing import Any, Literal
 
 import aiohttp
 
-from config_data.config import settings
+from config_data.config import DEFAULT_TEXT_MODEL, settings
 from services import ai_budget
 from services.ai_routing import ProviderAttempt, ProviderUnavailable, text_router
 
 logger = logging.getLogger(__name__)
 
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_PROVIDER = "openrouter"
 AI_FALLBACK_MESSAGE = "I server sono a fuoco, riprova dopo."
 
-_TIMEOUT = aiohttp.ClientTimeout(total=20)
 _TEMPERATURE = 0.9
 _DEFAULT_MAX_TOKENS = 300
 _MAX_DB_INTEGER = 2_147_483_647
 _MAX_DB_BIGINT = 9_223_372_036_854_775_807
 
-#: A hybrid-reasoning model writes its chain of thought INSIDE `content` when the
-#: reasoning switch is off — unlike `openai/gpt-oss-*`, which puts it in a field
-#: of its own. Groq ignores parameters a model does not support *silently*, so a
-#: flag that stops working raises nothing: it publishes the model's thinking to
-#: the group. `(?:</think>|$)` also catches the block TRUNCATED by `max_tokens`,
-#: which is the dangerous shape — pure reasoning with no closing tag.
+# Strip inline reasoning even if the response ends before the closing tag.
 _THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
 
 
@@ -58,27 +51,15 @@ def parse_model_list(raw: str) -> tuple[str, ...]:
     return models
 
 
-def gemini_generation_policy(model: str, level: str, answer_tokens: int) -> tuple[str, int]:
-    """Separate visible output from thinking on models without minimal effort."""
-    if model.startswith(("gemini-3.7-", "gemini-3.8-", "gemini-4-")):
-        return ("low" if level == "minimal" else level), answer_tokens + 1024
-    return level, answer_tokens
-
-
 def openrouter_generation_policy(
     models: tuple[str, ...], max_answer_tokens: int,
     *, profile: Literal["default", "chat"] = "default",
 ) -> tuple[dict[str, Any], int]:
-    """Keep mandatory-thinking GLM/GPT-OSS separate from non-thinking routes."""
-    mandatory = [
-        model in {"z-ai/glm-5.3-flash", "z-ai/glm-5.3"}
-        or model.startswith("openai/gpt-oss-")
-        for model in models
-    ]
-    if any(mandatory):
-        if not all(mandatory):
+    """Reserve reasoning tokens for every route that uses a thinking model."""
+    if DEFAULT_TEXT_MODEL in models:
+        if any(model != DEFAULT_TEXT_MODEL for model in models):
             raise AIServiceError("mixed reasoning policies in model route")
-        effort = settings.openrouter_chat_reasoning_effort if profile == "chat" else "low"
+        effort = settings.openrouter_chat_reasoning_effort if profile == "chat" else "high"
         allowance = (
             settings.openrouter_chat_reasoning_token_allowance
             if profile == "chat" else settings.openrouter_reasoning_token_allowance
@@ -234,7 +215,7 @@ async def generate_openrouter_completion(
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                settings.openrouter_url, headers=headers, json=payload,
+                settings.openrouter_url, headers=headers, json=payload, allow_redirects=False,
             ) as response:
                 if response.status != 200:
                     await response.read()
@@ -290,89 +271,6 @@ async def generate_openrouter_completion(
         actual_microusd=actual_microusd,
         metrics=metrics,
     )
-    return text
-
-
-async def generate_groq_completion(
-    system_prompt: str,
-    user_text: str,
-    max_tokens: int = _DEFAULT_MAX_TOKENS,
-    *,
-    temperature: float | None = None,
-) -> str:
-    """Offline eval adapter only; never selected by the bot's runtime gateways.
-
-    `max_tokens` is a hard cap on the reply length (per-command) to avoid
-    walls of text even if the model ignores the prompt instructions.
-
-    `temperature` is per-command: ``None`` uses the default (`_TEMPERATURE`,
-    high → varied/creative). A lower value (e.g. /dialetto) makes the model
-    more conservative so it invents fewer non-existent words.
-
-    Raises AIServiceError on missing API key, timeout, network error,
-    non-200 status, a malformed response body, or a reply that is empty
-    once the model's reasoning block has been stripped out.
-    """
-    if not settings.groq_api_key:
-        logger.error("GROQ_API_KEY non configurata — impossibile chiamare Groq.")
-        raise AIServiceError("missing api key")
-
-    payload: dict = {
-        "model": settings.groq_model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_text},
-        ],
-        "temperature": _TEMPERATURE if temperature is None else temperature,
-        "max_tokens": max_tokens,
-    }
-    # Only when set: it is model-specific, and a model that does not take it
-    # would answer 400. Emptying the variable is the escape hatch.
-    if settings.groq_reasoning_effort:
-        payload["reasoning_effort"] = settings.groq_reasoning_effort
-    headers = {
-        "Authorization": f"Bearer {settings.groq_api_key}",
-        "Content-Type": "application/json",
-    }
-
-    try:
-        async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
-            async with session.post(GROQ_URL, headers=headers, json=payload) as resp:
-                if resp.status != 200:
-                    await resp.read()
-                    logger.log(
-                        logging.INFO if resp.status in {429, 500, 502, 503, 504} else logging.ERROR,
-                        "Groq ha risposto con status %s (model=%s).",
-                        resp.status,
-                        settings.groq_model,
-                    )
-                    raise AIServiceError(f"status {resp.status}", status=resp.status)
-                data = await resp.json()
-    except asyncio.TimeoutError as exc:
-        logger.warning("Timeout nella chiamata a Groq.")
-        raise AIServiceError("timeout") from exc
-    except aiohttp.ClientError as exc:
-        logger.warning("Errore di rete nella chiamata a Groq (model=%s).", settings.groq_model)
-        raise AIServiceError("network error") from exc
-    except ValueError as exc:
-        raise AIServiceError("malformed response") from exc
-
-    try:
-        content = data["choices"][0]["message"]["content"]
-        text = _THINK_BLOCK.sub("", content).strip()
-    except (KeyError, IndexError, TypeError, AttributeError) as exc:
-        logger.error("Risposta Groq malformata (model=%s).", settings.groq_model)
-        raise AIServiceError("malformed response") from exc
-
-    # Everything the model produced was reasoning. An empty reply in the group
-    # reads as a broken bot; the fallback message at least says what happened.
-    if not text:
-        logger.error(
-            "Risposta AI vuota dopo aver tolto il ragionamento (modello=%s). "
-            "Il modello sta ragionando in chiaro: controlla GROQ_REASONING_EFFORT.",
-            settings.groq_model,
-        )
-        raise AIServiceError("empty completion")
     return text
 
 
@@ -459,6 +357,7 @@ async def judge_equivalence(system_prompt: str, user_text: str) -> str:
         schema_version="game-match-v2",
         max_output_tokens=32,
         temperature=0,
+        thinking_level="max",
     )
     try:
         result = await provider.generate_json(request)

@@ -94,40 +94,32 @@ async def run(args: argparse.Namespace) -> bool:
     chat_models = ai_service.parse_model_list(settings.openrouter_chat_models)
     light_models = ai_service.parse_model_list(settings.openrouter_light_models)
     feature = "text_eval_" + uuid4().hex[:16]
-    if args.provider == "openrouter":
-        if not args.allow_paid_openrouter:
-            raise ValueError("OpenRouter requires --allow-paid-openrouter")
-        if not settings.openrouter_api_key:
-            raise ValueError("OPENROUTER_API_KEY missing")
-        limit = Decimal(args.max_cost_usd)
-        if not limit.is_finite() or not 0 < limit <= Decimal("0.05"):
-            raise ValueError("max-cost-usd must be >0 and <=0.05")
-        estimate = run_estimate(cases, models, chat_models, light_models)
-        if estimate > ai_budget.usd_to_microusd(limit):
-            raise ValueError("run estimate exceeds max-cost-usd; no requests sent")
-        # Use a local/test DB_URL as documented; never start polling or Telegram.
-        from database.connection import create_tables
+    if not args.allow_paid_openrouter:
+        raise ValueError("OpenRouter requires --allow-paid-openrouter")
+    if not settings.openrouter_api_key:
+        raise ValueError("OPENROUTER_API_KEY missing")
+    limit = Decimal(args.max_cost_usd)
+    if not limit.is_finite() or not 0 < limit <= Decimal("0.05"):
+        raise ValueError("max-cost-usd must be >0 and <=0.05")
+    estimate = run_estimate(cases, models, chat_models, light_models)
+    if estimate > ai_budget.usd_to_microusd(limit):
+        raise ValueError("run estimate exceeds max-cost-usd; no requests sent")
+    # Use a local/test DB_URL as documented; never start polling or Telegram.
+    from database.connection import create_tables
 
-        await create_tables()
-        print(json.dumps({"maximum_estimated_usd": str(Decimal(estimate) / 1_000_000), "run": feature}), flush=True)
-    elif not settings.groq_api_key:
-        raise ValueError("GROQ_API_KEY missing")
+    await create_tables()
+    print(json.dumps({"maximum_estimated_usd": str(Decimal(estimate) / 1_000_000), "run": feature}), flush=True)
     successful = 0
     for case in cases:
         started = time.monotonic()
         try:
-            if args.provider == "openrouter":
-                text = await ai_service.generate_openrouter_completion(
-                    case.system, case.user, case.answer_tokens,
-                    temperature=case.temperature, feature=feature,
-                    models=_case_models(case, models, chat_models, light_models),
-                    require_zdr=True,
-                    reasoning_profile="chat" if case.command == "alduino" else "default",
-                )
-            else:
-                text = await ai_service.generate_groq_completion(
-                    case.system, case.user, case.answer_tokens, temperature=case.temperature,
-                )
+            text = await ai_service.generate_openrouter_completion(
+                case.system, case.user, case.answer_tokens,
+                temperature=case.temperature, feature=feature,
+                models=_case_models(case, models, chat_models, light_models),
+                require_zdr=True,
+                reasoning_profile="chat" if case.command == "alduino" else "default",
+            )
         except ai_service.AIServiceError:
             print(json.dumps({"command": case.command, "error": "provider unavailable"}), flush=True)
         else:
@@ -136,15 +128,14 @@ async def run(args: argparse.Namespace) -> bool:
                 "command": case.command, "seconds": round(time.monotonic() - started, 2),
                 "chars": len(text), "text": text,
             }, ensure_ascii=False), flush=True)
-    if args.provider == "openrouter":
-        spend = await ai_budget.feature_spend_microusd(feature)
-        print(json.dumps({"run": feature, "charged_usd": str(Decimal(spend) / 1_000_000)}), flush=True)
+    spend = await ai_budget.feature_spend_microusd(feature)
+    print(json.dumps({"run": feature, "charged_usd": str(Decimal(spend) / 1_000_000)}), flush=True)
     return successful == len(cases)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider", choices=("groq", "openrouter"), required=True)
+    parser.add_argument("--provider", choices=("openrouter",), default="openrouter")
     parser.add_argument("--allow-paid-openrouter", action="store_true")
     parser.add_argument("--max-cost-usd", default="0.02")
     args = parser.parse_args()

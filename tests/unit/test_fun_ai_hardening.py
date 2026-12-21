@@ -95,7 +95,7 @@ async def test_output_is_plain_and_input_is_wrapped(monkeypatch):
 
 
 async def test_temperature_is_forwarded(monkeypatch):
-    """Per-command temperature (e.g. /dialetto) reaches the Groq client."""
+    """Per-command temperature (e.g. /dialetto) reaches the OpenRouter client."""
     captured: dict[str, object] = {}
 
     async def fake_completion(system_prompt, user_text, max_tokens, *, temperature=None, **_policy):

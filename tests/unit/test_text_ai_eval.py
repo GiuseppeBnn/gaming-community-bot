@@ -68,18 +68,3 @@ async def test_paid_eval_accounts_one_run_and_continues_after_provider_failure(m
     assert all(call.kwargs["require_zdr"] for call in paid.call_args_list)
     output = capsys.readouterr().out
     assert "secret" not in output and '"charged_usd": "0.0001"' in output
-
-
-async def test_free_eval_never_touches_paid_network_or_budget(monkeypatch):
-    monkeypatch.setattr(ai_service.settings, "groq_api_key", "test-key")
-    free = AsyncMock(return_value="ok")
-    paid, spend = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(ai_service, "generate_groq_completion", free)
-    monkeypatch.setattr(ai_service, "generate_openrouter_completion", paid)
-    monkeypatch.setattr(ai_budget, "feature_spend_microusd", spend)
-    configured = args()
-    configured.provider = "groq"
-    assert await eval_text_ai.run(configured)
-    assert free.await_count == 8
-    paid.assert_not_awaited()
-    spend.assert_not_awaited()
